@@ -10,8 +10,8 @@
 #   H-A3  seed range at k = 128 is smaller than the change across k                 else k cannot be ranked
 #   H-A4  the dominance rate is clearly above its own chance_rate and not pinned at 0 or 100%   else the canary is uninformative
 # Collapse is judged on the final model (step 3,000), with the 1,000 and 2,000 checks showing whether it has settled.
-# train_sample/* scores 100k fixed discovery_train tokens beside val/*: validation is more concentrated than training, so val EV
-# and train EV differ for any model; the pair separates overfitting from that difference.
+# train_sample/* scores 100k fixed discovery_train tokens beside val/*: validation is more concentrated than training (one giant
+# homology cluster is 18% of its tokens), so val EV and train EV differ for any model; the pair separates overfitting from that difference.
 #
 # Run on Kaggle through notebooks/train_sae.ipynb:
 #   uv run --extra kaggle python scripts/kaggle_run.py push notebooks/train_sae.ipynb --slug ptm-sae-topk-sweep --gpu \

@@ -83,7 +83,7 @@ Validation EV (%) at each evaluation (every 500 steps), so the shape of each run
 - A 3,000-step budget favours larger LRs than a converged run would (the 1e-4 run is still climbing). The "quarter of it" rule for long runs is carried
   over from the literature and is still unverified at our batch size.
 - Curves are evaluated every 500 steps on the validation set only, so the per-run noise (about 0.5 EV points) is a rough read, not a measured seed spread.
-- Validation proteins are shorter than training proteins (mean length 224 vs 571), so absolute EV values are not comparable with other papers.
+- Validation is more concentrated than training because one giant homology cluster (431 proteins, 22.5% of the proteins and 17.9% of the tokens of `discovery_val`; its sequences look like olfactory receptors), so absolute EV values are not comparable with other papers. (An earlier version of this note said validation proteins were much shorter, 224 against 571 residues; that was wrong for the current split: the means are 413 and 399.)
 - Collapse canaries were off, so nothing here says anything about residue collapse.
 
 ## 5. What to explore next

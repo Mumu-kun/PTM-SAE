@@ -52,7 +52,7 @@ Cost: the four concurrent runs took about 954 s each (about 17,900 tokens/s per 
 - A 3,000-step budget, 2.4 passes over the training tokens: converged for EV, not shown to be converged for features.
 - Collapse canaries were off, so nothing here says anything about residue collapse.
 - The k-sparse PCA reference from the diagnosis (about 48%, 58%, 70%, 83% and 94% at k = 32 to 512 on a small validation sample) is not directly comparable: it picks coefficients by magnitude with either sign, which doubles the effective atoms, and it was measured on a different sample. It is a loose guide, not a target. It does warn that at k of 128 and above this SAE sits below an exact orthogonal-basis reference, so a wider or longer-trained dictionary could still improve the high-k end.
-- Validation proteins are shorter and more concentrated than training proteins, so absolute EV values are not comparable with other papers or with train EV.
+- Validation is more concentrated than training because one giant homology cluster (431 proteins, 22.5% of the proteins and 17.9% of the tokens of `discovery_val`; its sequences look like olfactory receptors); protein lengths are alike (mean 413 train, 399 val). Absolute EV values are therefore not comparable with other papers or with train EV.
 
 ## 5. What to explore next
 

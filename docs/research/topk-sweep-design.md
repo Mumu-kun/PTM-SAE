@@ -47,9 +47,9 @@ block index 24 (`hidden_states[25]`, pre-final-layernorm), drops the cls/eos/pad
 
 **Still open (documented, not fixed):** shuffling is a 65,536-token buffer over consecutive proteins (about 115), so batches are not i.i.d.;
 no EMA of weights (Gao uses 0.999); the dead window is 500k tokens versus Gao's 10M, so dead fractions are not comparable to theirs and
-are biased by k/width; for TopK, "L0" is the mean number of active latents (at most k); validation proteins are shorter than training
-ones (mean length 224 vs 571); the train-token figures in configs (5.21M) and docs (5.08M) disagree and should be reconciled from the
-real manifest; checkpoints trained before this change are not comparable (input scale).
+are biased by k/width; for TopK, "L0" is the mean number of active latents (at most k); validation is dominated by one giant homology
+cluster (431 proteins, 17.9% of its tokens), so val EV and canaries reflect that family (protein lengths are alike: mean 413 train, 399 val; an earlier
+note said 224 vs 571, which was wrong for the current split); the train-token count is 5,212,804 (corpus and manifest agree; the 5.08M in older docs is stale); checkpoints trained before this change are not comparable (input scale).
 
 ## 4. Hypotheses (fixed before any result)
 
