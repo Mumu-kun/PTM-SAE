@@ -1,0 +1,27 @@
+# Stage 0.8 of the TopK sweep (rationale: docs/research/project-goals.md, decisions D9 and D10): the capacity-matched control. The
+# canary read (sweeps/topk_canary_read.yaml) again at width 10,240 (2.5x the 4,096 of the canary read), same learning rate (4e-4, the stage-0
+# optimum at both widths), 3,000 steps and canaries, at k = 64, 256 and 512 (64 and 256 are the matched-L0 marks, 512 is where the 85% gate
+# sits at width 4,096). One extra seed at k = 256 gives the noise floor at this width. Any modular design is later compared with a monolithic
+# TopK of the same total width and L0; this run gives that reference. It does not depend on the re-split: it uses the existing partitions.
+#
+# Hypotheses, fixed before any result (EV on discovery_val; collapse = residue_dominance/collapse_rate_alive at the 70% cutoff, as in the canary read):
+#   H-B1  width helps fidelity at matched k   EV at 10,240 beats the width-4,096 value (62.0, 74.1, 84.8 at k = 64, 256, 512) by more than 2 points at each k; refuted if not
+#   H-B2  width does not change collapse      the collapse rate (14.7, 16.2, 20.8) moves by less than 2 points at each k; refuted if it falls by more
+#   H-B3  no dead-latent problem at 10,240    never-fired latents under 5% at every k; refuted otherwise (AuxK would then be needed)
+# A difference counts as real only if it exceeds twice the range across the two k = 256 seeds (seed 0 is the k = 256 run itself).
+#
+# Run on Kaggle through notebooks/train_sae.ipynb:
+#   uv run --extra kaggle python scripts/kaggle_run.py push notebooks/train_sae.ipynb --slug ptm-sae-topk-w10240 --gpu \
+#       --param PTM_SAE_SWEEP_SPEC=sweeps/topk_width10240.yaml --param PTM_SAE_BENCHMARK=0
+# or anywhere with:  uv run python -m ptm_sae.training.sweep --spec sweeps/topk_width10240.yaml
+
+base_config: configs/train_topk_baseline.yaml
+group: topk_width10240
+tags: [ablation-phase2, capacity-control]
+max_parallel: 4  # the concurrency benchmark chose 4 on Kaggle (2x T4)
+
+runs:
+  - {name: w10240_k256,    set: &canary {d_hidden: 10240, k: 256, learning_rate: 0.0004, total_steps: 3000, eval_interval_steps: 500, enable_collapse_check: true, enable_residue_dominance_check: true, collapse_check_interval_steps: 1000, train_eval_tokens: 100000}}
+  - {name: w10240_k256_s1, set: {<<: *canary, seed: 1}}
+  - {name: w10240_k64,     set: {<<: *canary, k: 64}}
+  - {name: w10240_k512,    set: {<<: *canary, k: 512}}

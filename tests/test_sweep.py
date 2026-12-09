@@ -303,3 +303,17 @@ def test_canary_read_spec_is_the_k_probe_with_canaries_on_and_two_extra_seeds_at
     assert {o["d_hidden"] for o in runs.values()} == {4096} and {o["learning_rate"] for o in runs.values()} == {0.0004}
     assert all(o["enable_collapse_check"] and o["enable_residue_dominance_check"] for o in runs.values())
     assert all(o["collapse_check_interval_steps"] == 1000 and o["total_steps"] == 3000 and o["train_eval_tokens"] == 100000 for o in runs.values())
+
+
+def test_width10240_spec_is_the_canary_read_at_the_larger_width_with_a_seed_pair_at_k256():
+    """Stage 0.8 (sweeps/topk_width10240.yaml): the capacity-matched control, same recipe as the canary read at width 10,240."""
+    spec = yaml.safe_load((SWEEPS / "topk_width10240.yaml").read_text(encoding="utf-8"))
+
+    runs = {r.name: r.overrides for r in sweep.expand_runs(spec)}
+
+    assert sorted(o["k"] for o in runs.values()) == [64, 256, 256, 512]
+    assert {o["seed"] for o in runs.values() if "seed" in o} == {1}
+    assert {o["d_hidden"] for o in runs.values()} == {10240} and {o["learning_rate"] for o in runs.values()} == {0.0004}
+    assert all(o["enable_collapse_check"] and o["enable_residue_dominance_check"] for o in runs.values())
+    assert all(o["collapse_check_interval_steps"] == 1000 and o["total_steps"] == 3000 and o["train_eval_tokens"] == 100000 for o in runs.values())
+    assert spec["max_parallel"] == 4
