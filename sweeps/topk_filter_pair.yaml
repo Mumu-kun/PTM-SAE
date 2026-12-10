@@ -1,0 +1,31 @@
+# Paired measurement for decision D21 (docs/research/thesis-journal.md): what does the strict training-time filter cost? The same
+# design trained on the flat pool (all 14,738 discovery proteins, one manifest) twice, with and without `train_exclusions: [partner_related,
+# site_window]` (2,156 of 12,946 training proteins dropped, 16.7%), at the two matched-L0 marks (k = 64 and 256), width 4,096, and two seeds
+# per cell. Everything else is the canary read (sweeps/topk_canary_read.yaml). Validation is never filtered, so both arms are scored on the
+# same 1,718 proteins. The filter exists for the held-out claim (generalising to unseen families); this run prices it.
+#
+# Hypotheses, fixed before any result (EV on discovery_val; collapse = residue_dominance/collapse_rate_alive at the 70% cutoff):
+#   H-C1  the filter costs little fidelity   EV(filtered) is within 2 points of EV(unfiltered) at both k; refuted if lower by more than that
+#   H-C2  the filter does not change collapse   collapse moves by less than 2 points at both k; refuted otherwise
+# A difference counts as real only if it exceeds twice the range across the two seeds of the same cell. Note the filtered arm sees fewer
+# distinct tokens for the same 3,000 steps (more repeats per token), so a small EV deficit may be a data-volume effect and not a
+# property of the excluded families; the starvation test (O12) is what separates the two.
+#
+# The data settings below point at the box-local flat pool (cache/activations/esm2_650m_l24_pool, built 2026-12-11 by re-extracting every
+# discovery protein with configs/colab_650m.yaml) and the rebuilt corpus (data/processed_v2); they change once the pool is published.
+# Run (box): uv run python -m ptm_sae.training.sweep --spec sweeps/topk_filter_pair.yaml --set wandb.enabled=false
+
+base_config: configs/train_topk_baseline.yaml
+group: topk_filter_pair
+tags: [ablation-phase2, filter-pair]
+max_parallel: 4
+
+runs:
+  - {name: w4096_k64_all,   set: &pair {d_hidden: 4096, k: 64, learning_rate: 0.0004, total_steps: 3000, eval_interval_steps: 500, enable_collapse_check: true, enable_residue_dominance_check: true, collapse_check_interval_steps: 1000, train_eval_tokens: 100000, cache_dir: cache/activations/esm2_650m_l24_pool, partition_folders: false, remote_repo_id: null, remote_corpus_repo_id: null, corpus_dir: data/processed_v2, train_exclusions: []}}
+  - {name: w4096_k64_all_s1, set: {<<: *pair, seed: 1}}
+  - {name: w4096_k64_filt,  set: &filt {<<: *pair, train_exclusions: [partner_related, site_window]}}
+  - {name: w4096_k64_filt_s1, set: {<<: *filt, seed: 1}}
+  - {name: w4096_k256_all,  set: {<<: *pair, k: 256}}
+  - {name: w4096_k256_all_s1, set: {<<: *pair, k: 256, seed: 1}}
+  - {name: w4096_k256_filt, set: {<<: *filt, k: 256}}
+  - {name: w4096_k256_filt_s1, set: {<<: *filt, k: 256, seed: 1}}
