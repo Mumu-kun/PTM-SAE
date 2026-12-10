@@ -434,6 +434,7 @@ def run_sae_training(
             seed=config.seed,
             partition_folders=config.partition_folders,
             min_coverage=config.min_partition_coverage,
+            exclusions=config.train_exclusions,
         )
         bias_init_sample: list[torch.Tensor] = []
         bias_init_tokens = 0
@@ -538,6 +539,7 @@ def run_sae_training(
         seed=config.seed,
         partition_folders=config.partition_folders,
             min_coverage=config.min_partition_coverage,
+        exclusions=config.train_exclusions,
     )
     _, val_loader = build_partition_dataloader(
         "discovery_val",
@@ -573,6 +575,7 @@ def run_sae_training(
             seed=0,
             partition_folders=config.partition_folders,
             min_coverage=config.min_partition_coverage,
+            exclusions=config.train_exclusions,
         )
         wanted_batches = max(1, config.train_eval_tokens // config.batch_size)
         stride = max(1, len(sample_dataset) // config.batch_size // wanted_batches)

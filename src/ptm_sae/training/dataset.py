@@ -5,7 +5,7 @@ for Member 2's final evaluation)."""
 import hashlib
 import shutil
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -23,15 +23,15 @@ Partition = Literal["discovery_train", "discovery_val"]
 
 def corpus_fingerprint(corpus_parquet: str | Path) -> str:
     """SHA-256 identity of the corpus content that activations depend on: the (uniprot_id,
-    sequence) of every discovery protein (train and val alike -- an activation does not depend on
-    which side of discovery its protein sits on). `held_out` rows and label columns are left out,
-    so rebuilding labels or re-splitting train/val does not invalidate extracted activations,
-    while any change to the discovery set or a discovery sequence does."""
+    sequence) of every discovery protein (train, validation and excluded alike -- an activation
+    does not depend on which side of discovery its protein sits on). `held_out` rows and label
+    columns are left out, so rebuilding labels or re-splitting train/val does not invalidate
+    extracted activations, while any change to the discovery set or a discovery sequence does."""
     table = pq.read_table(corpus_parquet, columns=["uniprot_id", "partition", "sequence"])
     rows = sorted(
         (r["uniprot_id"], r["sequence"])
         for r in table.to_pylist()
-        if r["partition"] in ("discovery_train", "discovery_val")
+        if r["partition"] != "held_out"
     )
     digest = hashlib.sha256()
     for row in rows:
@@ -101,18 +101,30 @@ def load_partition_ids(
     remote_corpus_repo_id: str | None = None,
     remote_corpus_subpath: str = "corpus",
     token: str | None = None,
+    exclusions: Sequence[str] = (),
 ) -> set[str]:
     """Resolves the set of UniProt IDs assigned to the given Corpus Partition, reading the local
-    corpus.parquet (hydrated once from the Remote Storage Authority if absent)."""
+    corpus.parquet (hydrated once from the Remote Storage Authority if absent). `exclusions` names
+    columns of train_exclusions.parquet (one boolean column per exclusion rule, one row per flagged
+    protein); a protein flagged by any of them is left out."""
     corpus_path = hydrate_corpus_file(
         "corpus.parquet", corpus_dir, remote_corpus_repo_id, remote_corpus_subpath, token
     )
     table = pq.read_table(corpus_path, columns=["uniprot_id", "partition"])
-    return {
+    ids = {
         record["uniprot_id"]
         for record in table.to_pylist()
         if record.get("partition") == partition
     }
+    if not exclusions:
+        return ids
+    ledger_path = hydrate_corpus_file(
+        "train_exclusions.parquet", corpus_dir, remote_corpus_repo_id, remote_corpus_subpath, token
+    )
+    ledger = pq.read_table(ledger_path, columns=["uniprot_id", *exclusions]).to_pylist()
+    dropped = {row["uniprot_id"] for row in ledger if any(row[name] for name in exclusions)}
+    print(f"[data] {partition}: {len(ids & dropped):,} of {len(ids):,} proteins excluded by {list(exclusions)}")
+    return ids - dropped
 
 
 class ActivationPartitionDataset(IterableDataset):
@@ -147,6 +159,7 @@ class ActivationPartitionDataset(IterableDataset):
         partition_folders: bool = True,
         min_coverage: float = 0.0,
         batch_size: int | None = None,
+        exclusions: Sequence[str] = (),
     ):
         self.partition = partition
         self.batch_size = batch_size
@@ -168,6 +181,7 @@ class ActivationPartitionDataset(IterableDataset):
             remote_corpus_repo_id=remote_corpus_repo_id,
             remote_corpus_subpath=remote_corpus_subpath,
             token=token,
+            exclusions=exclusions,
         )
 
         # Cross-reference shard manifest entries against the partition's IDs once, up front.
@@ -324,6 +338,7 @@ def build_partition_dataloader(
     dtype: torch.dtype | None = torch.float32,
     partition_folders: bool = True,
     min_coverage: float = 0.0,
+    exclusions: Sequence[str] = (),
 ) -> tuple[ActivationPartitionDataset, DataLoader]:
     """Convenience builder wiring an ActivationPartitionDataset into a torch DataLoader.
 
@@ -347,6 +362,7 @@ def build_partition_dataloader(
         partition_folders=partition_folders,
         min_coverage=min_coverage,
         batch_size=batch_size,
+        exclusions=exclusions,
     )
     loader = DataLoader(
         dataset,

@@ -289,6 +289,36 @@ def test_dataset_accepts_matching_corpus_stamp(tmp_path):
     assert dataset.total_tokens == 7
 
 
+def test_exclusions_drop_only_proteins_flagged_by_the_requested_rules(tmp_path):
+    cache_dir, corpus_dir = _write_fixture(tmp_path)
+    # proteinA (3 tokens) is on the partner list, proteinC (4 tokens) only near a held-out site,
+    # proteinB is a validation protein flagged by both.
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {"uniprot_id": "proteinA", "partner_related": True, "site_window": False},
+                {"uniprot_id": "proteinB", "partner_related": True, "site_window": True},
+                {"uniprot_id": "proteinC", "partner_related": False, "site_window": True},
+            ]
+        ),
+        corpus_dir / "train_exclusions.parquet",
+    )
+
+    def tokens(partition: str, *rules: str) -> int:
+        dataset = ActivationPartitionDataset(
+            partition, cache_dir, corpus_dir=corpus_dir, exclusions=rules, **MIXED
+        )
+        return dataset.total_tokens
+
+    assert tokens("discovery_train") == 7
+    assert tokens("discovery_train", "partner_related") == 4
+    assert tokens("discovery_train", "site_window") == 3
+    with pytest.raises(ValueError, match="No discovery_train activation entries"):
+        tokens("discovery_train", "partner_related", "site_window")
+    # the filter is a property of the loader call, so validation stays whole unless asked
+    assert tokens("discovery_val") == 2
+
+
 def test_dataset_warns_on_partial_coverage_of_legacy_manifest(tmp_path):
     cache_dir, corpus_dir = _write_fixture(tmp_path)
     manifest_path = cache_dir / "manifest.json"

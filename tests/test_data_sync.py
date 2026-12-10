@@ -112,7 +112,11 @@ def test_default_fetches_only_what_is_missing(remote_and_config):
         "shard_0000.safetensors",
         "shard_0001.safetensors",
     ]
-    assert first.absent_remote == ["exclusion_mask.parquet", "gold_negatives_nglyco.parquet"]
+    assert first.absent_remote == [
+        "train_exclusions.parquet",
+        "exclusion_mask.parquet",
+        "gold_negatives_nglyco.parquet",
+    ]
 
     hub.downloads.clear()
     second = sync_data(config, hub=hub)

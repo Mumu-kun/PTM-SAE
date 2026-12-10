@@ -104,6 +104,10 @@ class SAETrainingConfig(BaseModel):
     # The corpus tables live in their own Hub dataset, separate from the (much larger) activations.
     remote_corpus_repo_id: str | None = "mustafa-muhaimin/ptm-sae-corpus"
     remote_corpus_subpath: str = "corpus"
+    # Rules from train_exclusions.parquet whose flagged proteins are left out of TRAINING only (validation is
+    # never filtered, so filtered and unfiltered runs are scored on the same proteins): "partner_related"
+    # (Member 2's related-to-held-out list) and "site_window" (a match near a held-out PTM site). Empty = all.
+    train_exclusions: list[Literal["partner_related", "site_window"]] = Field(default_factory=list)
     # LRU eviction below the full shard count guarantees re-downloading, not less disk usage:
     # every training epoch touches the entire partition in a freshly shuffled order, so any
     # shard evicted mid-epoch will simply be re-hydrated the next time that epoch's shuffle

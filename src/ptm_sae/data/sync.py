@@ -25,6 +25,7 @@ from ptm_sae.training.dataset import (
 CORPUS_FILES = (
     ("corpus.parquet", True),
     ("labels_stratified.parquet", True),
+    ("train_exclusions.parquet", False),  # the loader needs it only for runs that set train_exclusions
     ("exclusion_mask.parquet", False),
     ("gold_negatives_nglyco.parquet", False),
 )

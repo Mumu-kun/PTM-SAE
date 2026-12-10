@@ -67,3 +67,13 @@ def test_gpu_memory_fraction_defaults_to_no_cap_and_is_overridable():
 def test_gpu_memory_fraction_must_be_in_the_unit_interval(bad):
     with pytest.raises(ValueError, match="gpu_memory_fraction"):
         _config(gpu_memory_fraction=bad)
+
+
+def test_train_exclusions_default_to_none_and_accept_only_known_rules():
+    assert _config().train_exclusions == []
+    assert _config(train_exclusions=["partner_related", "site_window"]).train_exclusions == [
+        "partner_related",
+        "site_window",
+    ]
+    with pytest.raises(ValueError):
+        _config(train_exclusions=["unknown_rule"])
