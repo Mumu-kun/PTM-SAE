@@ -182,6 +182,17 @@ def test_dry_run_prints_commands_without_running_them(fake_trainer, tmp_path, ca
     assert _events(tmp_path / "sweeps" / "g") == []
 
 
+def test_launch_overrides_apply_on_top_of_every_run(fake_trainer, tmp_path, capsys):
+    """A missing W&B key must switch logging off for every run, even one the spec sets itself."""
+    spec = _spec(runs=[{"name": "a", "set": {"wandb.enabled": True}}, {"name": "b"}])
+
+    sweep.launch(spec, tmp_path, dry_run=True, overrides={"wandb.enabled": False})
+
+    commands = [line for line in capsys.readouterr().out.splitlines() if "--set" in line]
+    assert len(commands) == 2
+    assert all('wandb.enabled=false' in line and 'wandb.enabled=true' not in line for line in commands)
+
+
 def test_benchmark_reports_aggregate_throughput_per_concurrency_level(fake_trainer, tmp_path, capsys):
     results = sweep.benchmark_concurrency(
         "configs/x.yaml", levels=[1, 2], steps=10, overrides={}, data_root=tmp_path

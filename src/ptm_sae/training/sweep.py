@@ -140,14 +140,16 @@ def launch(
     timeout_s: float | None = None,
     dry_run: bool = False,
     poll_s: float = 2.0,
+    overrides: dict | None = None,
 ) -> SweepState:
     """Runs the sweep and returns its state. Never raises because a run failed: failures are
-    recorded as `failed` (non-zero exit) or `timeout` (stopped at `timeout_s`) and the rest go on."""
+    recorded as `failed` (non-zero exit) or `timeout` (stopped at `timeout_s`) and the rest go on.
+    `overrides` (e.g. `{"wandb.enabled": False}`) are applied on top of every run's own settings."""
     data_root = Path(data_root or resolve_data_root())
     sweep_dir = data_root / "sweeps" / spec["group"]
     sweep_dir.mkdir(parents=True, exist_ok=True)
     state = SweepState(sweep_dir / "state.json")
-    runs = expand_runs(spec)
+    runs = [SweepRun(r.name, {**r.overrides, **(overrides or {})}) for r in expand_runs(spec)]
     max_parallel = max_parallel or spec.get("max_parallel") or default_parallel(len(devices or []))
     pending = [r for r in runs if not state.done(r.name, sweep_dir)]
     print(f"[sweep] {spec['group']}: {len(runs)} runs, {len(runs) - len(pending)} already done, "
@@ -259,7 +261,7 @@ def main() -> None:
     parser.add_argument("--levels", type=str, default="1,2,4", help="With --benchmark: concurrency levels")
     parser.add_argument("--steps", type=int, default=300, help="With --benchmark: steps per run")
     parser.add_argument("--benchmark-out", type=Path, help="With --benchmark: write the results (and the chosen concurrency) as JSON")
-    parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE", help="With --benchmark: config override applied to every run")
+    parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE", help="Config override applied to every run (a sweep's or the benchmark's), e.g. wandb.enabled=false")
     args = parser.parse_args()
 
     devices = [int(g) for g in args.gpus.split(",")] if args.gpus else None
@@ -281,6 +283,7 @@ def main() -> None:
     launch(
         spec, args.data_root, args.max_parallel, devices,
         args.timeout_hours * 3600 if args.timeout_hours else None, args.dry_run,
+        overrides=_parse_set(args.overrides),
     )  # fmt: skip
 
 
