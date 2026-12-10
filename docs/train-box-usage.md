@@ -48,7 +48,7 @@ uv run python scripts/remote_box.py <command>
 | Stop the server and forward | `kernel down` (refuses while a kernel is busy; `--force` overrides) |
 
 `sync` mirrors your working tree to `~/ptm-sae-engine` and deletes files there that you deleted locally.
-It never touches `.venv`, `runs/`, `wandb/`, `cache/`, `checkpoints/`, `data/raw|processed|shards`, `old/`,
+It never touches `.venv`, `runs/`, `wandb/`, `cache/`, `checkpoints/`, `data/raw|processed|shards`, sweep output folders (`sweeps/*/`; the spec YAMLs in `sweeps/` do sync), `old/`,
 `proposal/` or `.claude/`, so results and the environment on the box survive. It prints what it deleted, and
 refuses to delete more than 100 files in one go (a sync from a wrong or empty checkout cannot wipe the
 project; raise `--max-delete` in the script for a deliberate big clean-up).

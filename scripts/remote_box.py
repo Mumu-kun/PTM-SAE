@@ -67,7 +67,7 @@ GATE_PROBE = (
 # Machine-local, regenerable or personal (grant paperwork, credential files other than .env); they stay untouched on the box (no --delete-excluded).
 SYNC_EXCLUDES = [
     ".git/", ".venv/", "__pycache__/", ".pytest_cache/", ".ruff_cache/", ".scratch/", ".ipynb_checkpoints/",
-    "uv.lock", ".secrets*", "kaggle.json", "*.pem", "*.key", ".claude/", ".verify_state.json", "scratch.md", "proposal/", "wandb/", "runs/", "cache/", "old/", "checkpoints/", "data/raw/", "data/processed/", "data/shards/",
+    "uv.lock", ".secrets*", "kaggle.json", "*.pem", "*.key", ".claude/", ".verify_state.json", "scratch.md", "proposal/", "wandb/", "runs/", "cache/", "old/", "checkpoints/", "data/raw/", "data/processed/", "data/shards/", "sweeps/*/",
     "*.safetensors", "*.pt", "*.parquet", "*.log",
 ]
 
