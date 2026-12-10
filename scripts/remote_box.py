@@ -1,7 +1,8 @@
 """Thin wrapper for the shared GPU box: develop here, run there.
 
-The box is reached through the tunnel app (local 127.0.0.1:2222 -> box:22) with key auth, so the
-tunnel must be running. Nothing outside ~/ptm-sae-engine, ~/.config/ptm-sae and one Jupyter kernel
+The box is reached over Tailscale (its fixed 100.x address, port 22) with key auth, so Tailscale must be
+signed in on this PC. The old RustDesk tunnel still works as a fallback: set PTM_BOX_HOST=mdsr@127.0.0.1
+and PTM_BOX_PORT=2222 (the tunnel app must then be running). Nothing outside ~/ptm-sae-engine, ~/.config/ptm-sae and one Jupyter kernel
 spec is ever touched on the box. Secrets: keep them in the repo's gitignored .env; `sync` carries it to
 the box (mode 600) and `exec` / the Jupyter server load it into the environment, where the project's
 resolve_secret() finds them. After editing .env, `kernel down` + `kernel up` so the server picks it up.
@@ -40,8 +41,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / ".scratch" / "remote_box.json"
 
-HOST = "mdsr@127.0.0.1"
-SSH_OPTS = ["-p", "2222", "-o", "BatchMode=yes", "-o", "ConnectTimeout=40", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]
+HOST = os.environ.get("PTM_BOX_HOST", "mdsr@100.107.114.60")  # the box's Tailscale address (stable across reboots)
+SSH_PORT = os.environ.get("PTM_BOX_PORT", "22")
+SSH_OPTS = ["-p", SSH_PORT, "-o", "BatchMode=yes", "-o", "ConnectTimeout=40", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]
 REMOTE_DIR = "ptm-sae-engine"  # relative to the box's $HOME
 CONFIG = ".config/ptm-sae"  # token, env file, deps hash; relative to $HOME
 KERNEL, KERNEL_TITLE = "ptm-sae-engine", "PTM SAE Engine"
@@ -322,7 +324,7 @@ def tunnel(action: str, port: int | None, local: int | None) -> None:
             if port_open(local):
                 break
             if process.poll() is not None:
-                sys.exit("ssh could not set up the forward (is the tunnel app running? is the local port free?)")
+                sys.exit("ssh could not set up the forward (is Tailscale up? is the local port free?)")
             time.sleep(0.5)
         else:
             sys.exit(f"forward did not come up on local port {local}")
@@ -378,7 +380,7 @@ def kernel_up(idle_kernel: int, idle_server: int) -> None:
     else:
         if started:
             stop_forward(started.pid)  # a forward to nothing is useless; the tmux session stays so the failure can be read
-        sys.exit(f"server not answering on {url}; inspect: ssh -p 2222 {HOST} -t tmux attach -t {TMUX_SESSION} (kernel down removes it)")
+        sys.exit(f"server not answering on {url}; inspect: ssh -p {SSH_PORT} {HOST} -t tmux attach -t {TMUX_SESSION} (kernel down removes it)")
     print(f"Jupyter server: {url}/?token={token}\nkernel spec to pick: {KERNEL_TITLE}")
     print(f"idle kernels stop after {idle_kernel}s, the idle server after {idle_server}s (0 = never)")
 
@@ -491,7 +493,7 @@ def main() -> None:
         log = f"runs/logs/{args.tmux}.log"
         inner = f"cd $HOME/{REMOTE_DIR} && mkdir -p runs/logs && {{ {body}; }} 2>&1 | tee {log}; echo \"[exit ${{PIPESTATUS[0]}}]\" >> {log}"
         remote(f"tmux new-session -d -s {shlex.quote(args.tmux)} {shlex.quote(inner)}")
-        print(f"started tmux session {args.tmux}; log: {REMOTE_DIR}/{log}; attach: ssh -p 2222 {HOST} -t tmux attach -t {args.tmux}")
+        print(f"started tmux session {args.tmux}; log: {REMOTE_DIR}/{log}; attach: ssh -p {SSH_PORT} {HOST} -t tmux attach -t {args.tmux}")
     else:
         dest = pull_dest(ROOT, args.path)
         dest.mkdir(parents=True, exist_ok=True)

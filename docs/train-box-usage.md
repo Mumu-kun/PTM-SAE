@@ -9,9 +9,13 @@ uv run python scripts/remote_box.py <command>
 
 ## What the box is
 
-- Reached through the tunnel app (local `127.0.0.1:2222` to the box's port 22), key auth, user `mdsr`.
-  **The tunnel app must be running.** A "timed out during banner exchange" error is the tunnel being slow:
-  the script retries three times by itself, so just run the command again.
+- Reached over **Tailscale** (box address `100.107.114.60`, hostname `ptm-gpu-box`, port 22), key auth, user
+  `mdsr`. **Tailscale must be signed in on this PC** (`tailscale status` should list `ptm-gpu-box`). The
+  connection may go through a relay (about 110 ms) when a direct link cannot be made; that is fine for ssh.
+  A "timed out during banner exchange" error is a slow first connection: the script retries three times by
+  itself, so just run the command again.
+- **Fallback:** the old RustDesk tunnel (local `127.0.0.1:2222`, tunnel app running) still works. Select it with
+  `PTM_BOX_HOST=mdsr@127.0.0.1 PTM_BOX_PORT=2222` in the environment. Use it only if Tailscale is down.
 - It is a **shared machine and a shared account**: someone else runs notebooks as `mdsr` (`~/ptm-env`,
   `~/Mesbah - PTMs`), another user trains on the same GPU (RTX 5060 Ti, 16 GB). Do not touch their files.
   The script only ever writes to `~/ptm-sae-engine`, `~/.config/ptm-sae` and one Jupyter kernel spec,
@@ -74,7 +78,7 @@ wandb's web UI can lag on this box (slow shared uplink; the whole resume bundle 
 eval, which is the first thing to try cutting if the lag persists). Faster ways to watch a run:
 
 - **Console card:** loss, mse, L0, speed and peak memory every 50 steps, in the tmux log (`exec --tmux NAME ...`
-  then `ssh -p 2222 mdsr@127.0.0.1 -t tmux attach -t NAME`, or read `runs/logs/NAME.log`).
+  then `ssh mdsr@100.107.114.60 -t tmux attach -t NAME`, or read `runs/logs/NAME.log`).
 - **wandb LEET**, a live terminal UI that reads wandb's local run files, no upload delay:
   `exec --tty -- uv run wandb leet` (older wandb: `wandb beta leet run`).
 - **wandb's web UI after the run:** train with `WANDB_MODE=offline` (no upload during training, so no lag and no
@@ -125,15 +129,15 @@ works from this PC but not on the box; push and fetch Kaggle runs from here.
 - `kernel down` stops the server and the local port forward. Logs of `exec --tmux` jobs stay in
   `~/ptm-sae-engine/runs/logs/`.
 - Remove the project from the box by hand: `exec` is for the repo dir, so use
-  `ssh -p 2222 mdsr@127.0.0.1 "rm -rf ~/ptm-sae-engine ~/.config/ptm-sae"`, and delete the kernel spec
+  `ssh mdsr@100.107.114.60 "rm -rf ~/ptm-sae-engine ~/.config/ptm-sae"`, and delete the kernel spec
   `~/.local/share/jupyter/kernels/ptm-sae-engine`.
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
-| `Connection timed out during banner exchange` | Tunnel slow or down; retry, then check the tunnel app. |
+| `Connection timed out during banner exchange` | Slow first connection; retry, then check `tailscale status` and `tailscale ping 100.107.114.60`. |
 | `local port 38617 is taken ...` | Something else listens there; change `JUPYTER_PORT` in the script. |
-| `server not answering` | Read why: `ssh -p 2222 mdsr@127.0.0.1 -t tmux attach -t ptm-jupyter`. |
+| `server not answering` | Read why: `ssh mdsr@100.107.114.60 -t tmux attach -t ptm-jupyter`. |
 | Kernel missing in VS Code | `kernel up` first; the kernel spec exists only after the first `sync`/`setup`. |
 | Changed `.env` has no effect in a notebook | The server loads it at startup: `kernel down`, `kernel up`. |
