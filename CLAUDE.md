@@ -22,7 +22,7 @@ The thesis operates on a strict two-member division of labor (see `proposal/Unif
 2. **User (Member 1 — Architecture & Training)**:
    - **Owns**: Phase 1 (extraction/caching), Phase 2 (baseline ablations: TopK vs JumpReLU), Phase 3 (modular topologies: Stratified, PolySAE, CSAE), Phase 4 (Bespoke Modular SAE training: "Arm D").
    - **Current State**: Phase 0 & Phase 1 are 100% complete and verified.
-   - **Remote Data Authority**: Activation shards and manifests live at Hugging Face Dataset `mustafa-muhaimin/ptm-sae-dataset`; the corpus tables (`corpus.parquet`, labels, masks) live in a separate dataset, `mustafa-muhaimin/ptm-sae-corpus` (`corpus/` subfolder). The code that built the corpus is archived on git branch `archive/corpus-build` (see `src/ptm_sae/corpus/README.md`); `main` keeps only verify/resplit/upload and the partition audit.
+   - **Remote Data Authority**: Activation shards and manifests live at Hugging Face Dataset `mustafa-muhaimin/ptm-sae-dataset`; the corpus tables (`corpus.parquet`, labels, masks) live in a separate dataset, `mustafa-muhaimin/ptm-sae-corpus` (`corpus/` subfolder). **Current data (since 2026-12-11):** activations `activations/esm2_t33_650M_UR50D/layer_24_flat_v2/` (one flat pool of all 14,738 discovery proteins, one manifest) and corpus `corpus_v2/` (train/val rebuilt around the partner's holdout, plus `train_exclusions.parquet`); the older `layer_24/` and `corpus/` are the superseded split and stay for reproducing old results. The code that built the corpus is archived on git branch `archive/corpus-build` (see `src/ptm_sae/corpus/README.md`); `main` keeps only verify/resplit/upload and the partition audit.
 
 ---
 

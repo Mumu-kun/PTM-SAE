@@ -31,12 +31,14 @@ collapse_check_interval_steps: 2000
 # than the Tier 3 check above. Shares its cadence (collapse_check_interval_steps).
 enable_residue_dominance_check: true
 
-cache_dir: cache/activations/esm2_650m_l24
+cache_dir: cache/activations/esm2_650m_l24_pool
+partition_folders: false  # one flat pool over all discovery proteins; partitions come from corpus.parquet
 remote_repo_id: mustafa-muhaimin/ptm-sae-dataset
-remote_subpath: activations/esm2_t33_650M_UR50D/layer_24
-corpus_dir: data/processed
+remote_subpath: activations/esm2_t33_650M_UR50D/layer_24_flat_v2
+corpus_dir: data/processed_v2
 remote_corpus_repo_id: mustafa-muhaimin/ptm-sae-corpus
-remote_corpus_subpath: corpus
+remote_corpus_subpath: corpus_v2
+train_exclusions: []  # headline runs set [partner_related] (the partner's rule); design sweeps train on all data
 num_workers: 0
 shuffle_buffer_size: 65536
 
