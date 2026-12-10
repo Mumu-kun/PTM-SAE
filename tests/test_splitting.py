@@ -86,6 +86,35 @@ def test_partition_is_deterministic(make_corpus, small_split_settings):
     assert np.array_equal(first, second)
 
 
+def test_pinned_clusters_stay_put_and_the_rest_is_still_balanced(make_corpus, small_split_settings):
+    """An externally fixed held-out set: its clusters are pinned to held_out, discovery clusters may
+    not enter it, and one cluster can be forced into train."""
+    proteins, sites = make_corpus()
+    features = build_cluster_features(proteins, sites, STRATUM_RESIDUES, small_split_settings)
+    n = len(features.cluster_ids)
+    rng = np.random.default_rng(0)
+    held = rng.random(n) < 0.2
+    forced_train = int(np.flatnonzero(~held)[np.argmax(features.tokens[~held])])
+    allowed = np.ones((n, 3), bool)
+    allowed[held] = [False, False, True]
+    allowed[~held, 2] = False
+    allowed[forced_train] = [True, False, False]
+    held_share = features.tokens[held].sum() / features.tokens.sum()
+    settings = dataclasses.replace(
+        small_split_settings,
+        fractions=(0.9 - held_share, 0.1, held_share),
+        held_min_sites=0,
+    )
+
+    codes = partition_clusters(features, settings, allowed=allowed)
+
+    assert (codes[held] == 2).all()
+    assert (codes[~held] != 2).all()
+    assert codes[forced_train] == 0
+    report = balance_report(features, codes, settings)
+    assert report["summary"]["discovery_val"]["mean_relative_deviation"] < 0.08
+
+
 def test_val_has_the_same_cluster_size_mix_as_train(make_corpus, small_split_settings):
     """The defect this module exists to fix: val used to be all singletons."""
     proteins, sites = make_corpus()

@@ -142,10 +142,15 @@ def _floors(features: ClusterFeatures, settings: SplitSettings) -> np.ndarray:
     return floors
 
 
-def _solve_relaxed(features: ClusterFeatures, settings: SplitSettings) -> np.ndarray:
-    """MILP over the largest clusters with the tail relaxed, then deterministic rounding."""
+def _solve_relaxed(
+    features: ClusterFeatures, settings: SplitSettings, allowed: np.ndarray
+) -> np.ndarray:
+    """MILP over the largest free clusters with the tail relaxed, then deterministic rounding.
+    `allowed` is the (N, 3) mask of partitions each cluster may take; a cluster with one allowed
+    partition is pinned there and takes no part in the optimisation."""
     tokens, matrix = features.tokens, features.matrix
     n, n_feat = len(tokens), matrix.shape[0]
+    pinned = allowed.sum(axis=1) == 1
     totals = matrix.sum(axis=1)
     fractions = np.array(settings.fractions)
     floors = _floors(features, settings)
@@ -189,15 +194,18 @@ def _solve_relaxed(features: ClusterFeatures, settings: SplitSettings) -> np.nda
     )
     # Integer variables: the clusters contributing most (relatively) to any balance feature
     lumpiness = (matrix / np.maximum(totals[:, None], 1)).max(axis=0)
-    largest = np.argsort(-lumpiness, kind="stable")[: settings.binary_clusters]
+    lumpiness[pinned] = -1
+    largest = np.argsort(-lumpiness, kind="stable")[: min(settings.binary_clusters, int((~pinned).sum()))]
     integrality = np.zeros(n_vars)
     integrality[largest] = integrality[n + largest] = 1
-    upper = np.concatenate([np.ones(2 * n), np.full(2 * n_feat, np.inf)])
+    # Bounds: a partition a cluster may not take is capped at 0; a pinned one is fixed at 1.
+    upper = np.concatenate([allowed[:, 1], allowed[:, 2], np.full(2 * n_feat, np.inf)]).astype(float)
+    lower = np.concatenate([pinned & allowed[:, 1], pinned & allowed[:, 2], np.zeros(2 * n_feat)]).astype(float)
 
     result = milp(
         c=weights,
         integrality=integrality,
-        bounds=Bounds(np.zeros(n_vars), upper),
+        bounds=Bounds(lower, upper),
         constraints=LinearConstraint(sp.vstack(blocks).tocsr(), row_lo, row_hi),
         options={
             "time_limit": settings.time_limit_s,
@@ -215,24 +223,26 @@ def _solve_relaxed(features: ClusterFeatures, settings: SplitSettings) -> np.nda
 
     # 2. Round: integers directly, the relaxed tail by token-weighted error diffusion
     codes = np.zeros(n, int)
+    codes[pinned] = allowed[pinned].argmax(axis=1)
     codes[largest] = np.where(p_held[largest] > 0.5, 2, np.where(p_val[largest] > 0.5, 1, 0))
-    tail = np.setdiff1d(np.arange(n), largest)
+    tail = np.setdiff1d(np.flatnonzero(~pinned), largest)
     tail = tail[np.argsort(-tokens[tail], kind="stable")]
     owed = np.zeros(3)
     for i in tail:
         owed += tokens[i] * np.array([max(0.0, 1 - p_val[i] - p_held[i]), p_val[i], p_held[i]])
-        codes[i] = int(np.argmax(owed))
+        codes[i] = int(np.argmax(np.where(allowed[i], owed, -np.inf)))
         owed[codes[i]] -= tokens[i]
     return codes
 
 
 def polish_partition(
-    features: ClusterFeatures, start: np.ndarray, settings: SplitSettings
+    features: ClusterFeatures, start: np.ndarray, settings: SplitSettings, allowed: np.ndarray
 ) -> np.ndarray:
     """Deterministic local search from `start`: single-cluster moves that lower the weighted
-    deviation, never worsening a token-window violation (a feasible start stays feasible; an
-    infeasible one, e.g. after clusters were merged, is steered back inside), then verification
-    that the hard constraints hold. Raises if they cannot."""
+    deviation (only into partitions `allowed` for that cluster), never worsening a token-window
+    violation (a feasible start stays feasible; an infeasible one, e.g. after clusters were
+    merged, is steered back inside), then verification that the hard constraints hold. Raises if
+    they cannot."""
     tokens, matrix = features.tokens, features.matrix
     totals = matrix.sum(axis=1)
     fractions = np.array(settings.fractions)
@@ -267,7 +277,7 @@ def polish_partition(
             src_gain = cost(src, sums[src], part_tokens[src]) - cost(src, sums[src] - column, src_tokens)
             best, best_gain = src, 1e-12
             for dst in range(3):
-                if dst == src:
+                if dst == src or not allowed[i, dst]:
                     continue
                 dst_tokens = part_tokens[dst] + tokens[i]
                 if violation(dst, dst_tokens) > violation(dst, part_tokens[dst]):
@@ -302,13 +312,20 @@ def polish_partition(
 
 
 def partition_clusters(
-    features: ClusterFeatures, settings: SplitSettings, start: np.ndarray | None = None
+    features: ClusterFeatures,
+    settings: SplitSettings,
+    start: np.ndarray | None = None,
+    allowed: np.ndarray | None = None,
 ) -> np.ndarray:
     """Returns the partition code (index into PARTITIONS) of every cluster. Without `start` this
     is the full solve (MILP + rounding + polish); with `start` (e.g. the previous assignment after
-    clusters were merged) only the polish runs, so the assignment stays stable."""
-    codes = _solve_relaxed(features, settings) if start is None else start
-    return polish_partition(features, codes, settings)
+    clusters were merged) only the polish runs, so the assignment stays stable. `allowed` is an
+    optional (N, 3) boolean mask of the partitions each cluster may take (default: all); a cluster
+    with a single allowed partition is pinned, e.g. an externally fixed held-out set."""
+    if allowed is None:
+        allowed = np.ones((len(features.cluster_ids), 3), bool)
+    codes = _solve_relaxed(features, settings, allowed) if start is None else start
+    return polish_partition(features, codes, settings, allowed)
 
 
 def balance_report(
