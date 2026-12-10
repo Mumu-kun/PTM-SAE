@@ -1,0 +1,511 @@
+<title>PTM Latent Ladder</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one narrow scrolling story. The ladder is drawn as a real ladder (two rails, four rungs, climbed from the
+   bottom); each rung carries its meaning, a latent that fails there, and its count against chance. Rung colours are
+   one validated blue ramp, shared with the per-type chart. */
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --ink: #16181d;
+  --ink-2: #555b66;
+  --ink-3: #8a909b;
+  --line: #e3e6eb;
+  --rail: #b9a27a;          /* wooden rails */
+  --accent: #1b64be;
+  --site: #c2410c;
+  --site-soft: #fde8dc;
+  --fail: #b42318;
+  --r0: #cfd3da;  --r0-ink: #16181d;
+  --r1: #84b9f3;  --r1-ink: #0b1a2e;
+  --r2: #338ced;  --r2-ink: #ffffff;
+  --r3: #1b64be;  --r3-ink: #ffffff;
+  --r4: #0e3d7e;  --r4-ink: #ffffff;
+  --chance: #c2410c;
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111317; --surface: #191b20; --ink: #eceef2; --ink-2: #a9afba; --ink-3: #7b818c; --line: #2b2f36;
+    --rail: #8a7756; --accent: #6aabf1; --site: #fb923c; --site-soft: #3a2416; --fail: #f97066;
+    --r0: #3a3e45; --r0-ink: #eceef2;
+    --r1: #1757ac; --r1-ink: #ffffff; --r2: #257de0; --r2-ink: #ffffff;
+    --r3: #6aabf1; --r3-ink: #0b1a2e; --r4: #b6d5f8; --r4-ink: #0b1a2e;
+    --chance: #fb923c;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #111317; --surface: #191b20; --ink: #eceef2; --ink-2: #a9afba; --ink-3: #7b818c; --line: #2b2f36;
+  --rail: #8a7756; --accent: #6aabf1; --site: #fb923c; --site-soft: #3a2416; --fail: #f97066;
+  --r0: #3a3e45; --r0-ink: #eceef2;
+  --r1: #1757ac; --r1-ink: #ffffff; --r2: #257de0; --r2-ink: #ffffff;
+  --r3: #6aabf1; --r3-ink: #0b1a2e; --r4: #b6d5f8; --r4-ink: #0b1a2e;
+  --chance: #fb923c;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 16px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.wrap { max-width: 820px; margin: 0 auto; padding-block: 48px 64px; display: flex; flex-direction: column; gap: 56px; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; line-height: 1.2; }
+h1 { font-size: clamp(1.9rem, 5vw, 2.6rem); font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 1.5rem; font-weight: 600; }
+h3 { font-size: 1.05rem; font-weight: 600; }
+p { margin: 0; max-width: 65ch; }
+.eyebrow { font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+section { display: flex; flex-direction: column; gap: 16px; }
+.muted { color: var(--ink-2); }
+.small { font-size: 0.85rem; color: var(--ink-3); }
+.mono { font-family: var(--font-mono); }
+.num { font-variant-numeric: tabular-nums; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+
+/* hero */
+.hero { display: flex; flex-direction: column; gap: 18px; }
+.answer { font-size: 1.2rem; max-width: 60ch; }
+.answer strong { font-weight: 600; }
+
+/* latent explainer */
+.latent { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 680px) { .latent { grid-template-columns: 1fr; } }
+.flow { display: flex; flex-direction: column; gap: 10px; }
+.flow-step { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; align-items: center; }
+.flow-step .lab { font-size: 0.78rem; color: var(--ink-3); text-align: right; line-height: 1.3; }
+.cells { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px; }
+.cells i { display: block; height: 14px; border-radius: 2px; background: var(--line); }
+.cells.esm i { background: var(--ink-3); opacity: 0.55; }
+.cells.sae i.on { background: var(--accent); }
+.cells.sae i.hit { background: var(--site); }
+.flow-arrow { margin-left: 102px; font-size: 0.75rem; color: var(--ink-3); }
+.res-chip { display: inline-block; font-family: var(--font-mono); font-weight: 600; padding: 2px 9px; border-radius: 5px; background: var(--site-soft); color: var(--site); outline: 2px solid var(--site); outline-offset: -2px; }
+.defs { display: flex; flex-direction: column; gap: 10px; font-size: 0.95rem; }
+.defs b { font-weight: 600; }
+
+.seq { display: flex; flex-direction: column; gap: 6px; }
+.seq-row { display: grid; grid-template-columns: repeat(11, minmax(0, 1fr)); gap: 4px; max-width: 440px; }
+.res { font-family: var(--font-mono); font-weight: 600; text-align: center; padding: 5px 0; border-radius: 5px; background: var(--bg); color: var(--ink-2); font-size: 0.9rem; }
+.res.site { background: var(--site-soft); color: var(--site); outline: 2px solid var(--site); outline-offset: -2px; }
+.act { height: 40px; display: flex; align-items: flex-end; justify-content: center; }
+.act span { display: block; width: 70%; background: var(--accent); border-radius: 3px 3px 0 0; }
+.cap { font-size: 0.82rem; color: var(--ink-3); }
+
+/* pipeline */
+.pipe { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.stage { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; position: relative; }
+.stage .tag { font-family: var(--font-mono); font-size: 0.75rem; color: var(--accent); font-weight: 600; }
+.stage h3 { font-size: 1rem; }
+.stage p { font-size: 0.88rem; color: var(--ink-2); }
+.stage .big { font-family: var(--font-display); font-size: 1.35rem; font-weight: 600; margin-top: auto; padding-top: 6px; }
+.stage .big small { display: block; font-family: var(--font-body); font-size: 0.78rem; font-weight: 400; color: var(--ink-3); }
+.stage:not(:last-child)::after { content: "→"; position: absolute; right: -10px; top: 50%; transform: translate(50%, -50%); color: var(--ink-3); z-index: 1; }
+@media (max-width: 680px) { .pipe { grid-template-columns: 1fr 1fr; } .stage:not(:last-child)::after { display: none; } }
+
+/* THE LADDER */
+.ladder { position: relative; display: flex; flex-direction: column; padding-left: 0; }
+.ladder::before, .ladder::after {       /* the two rails */
+  content: ""; position: absolute; top: 0; bottom: 0; width: 8px; border-radius: 4px; background: var(--rail);
+}
+.ladder::before { left: 14px; }
+.ladder::after { left: 98px; }
+.step { position: relative; display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 18px; padding-block: 14px; }
+.step .rung-bar {                        /* the rung itself, between the rails */
+  position: relative; align-self: center; margin-left: 14px; width: 92px; height: 14px; border-radius: 7px; z-index: 1;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.step .rung-no { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-family: var(--font-mono); font-size: 0.7rem; font-weight: 600; }
+.step-card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 6px 18px; min-width: 0; }
+.step-card h3 { grid-column: 1 / 2; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.step-card h3 small { font-family: var(--font-body); font-weight: 400; font-size: 0.82rem; color: var(--ink-3); }
+.step-card .q { grid-column: 1 / 2; font-size: 0.93rem; }
+.step-card .fails { grid-column: 1 / 2; font-size: 0.85rem; color: var(--ink-2); }
+.step-card .fails b { color: var(--fail); font-weight: 600; }
+.score { grid-column: 2 / 3; grid-row: 1 / span 3; align-self: center; display: flex; flex-direction: column; gap: 2px; text-align: right; }
+.score .n { font-family: var(--font-display); font-size: 1.9rem; font-weight: 700; line-height: 1; }
+.score .of { font-size: 0.78rem; color: var(--ink-3); }
+.score .ch { font-size: 0.78rem; color: var(--ink-2); }
+.score .ch b { color: var(--chance); font-weight: 600; }
+.score .x { font-family: var(--font-mono); font-size: 0.78rem; color: var(--ink-2); }
+.foot { position: relative; display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 18px; padding-top: 10px; align-items: center; }
+.foot .ground { margin-left: 4px; width: 112px; height: 6px; border-radius: 3px; background: var(--ink-3); opacity: .5; z-index: 1; }
+.foot p { font-size: 0.9rem; color: var(--ink-2); }
+.top { position: relative; display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 18px; padding-bottom: 6px; align-items: center; }
+.top p { font-size: 0.9rem; font-weight: 600; }
+.climb-note { font-size: 0.85rem; color: var(--ink-3); }
+@media (max-width: 600px) {
+  .ladder::before { left: 6px; } .ladder::after { left: 46px; }
+  .step, .foot, .top { grid-template-columns: 56px minmax(0, 1fr); gap: 10px; }
+  .step .rung-bar { margin-left: 6px; width: 48px; }
+  .foot .ground { width: 60px; margin-left: 0; }
+  .step-card { grid-template-columns: 1fr; }
+  .score { grid-column: 1; grid-row: auto; text-align: left; flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+  .score .n { font-size: 1.5rem; }
+}
+
+/* by-type stacked bars */
+.chart { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; display: flex; flex-direction: column; gap: 14px; margin: 0; }
+.chart-title { font-family: var(--font-display); font-weight: 600; font-size: 1.05rem; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 0.82rem; color: var(--ink-2); }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.types { display: grid; grid-template-columns: 190px minmax(0, 1fr) 44px; gap: 5px 12px; align-items: center; }
+.types .tn { font-size: 0.88rem; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.types .tu { font-size: 0.85rem; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.types .tu.zero { color: var(--ink-3); font-weight: 400; }
+.types .head { font-size: 0.72rem; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.06em; }
+.types .sep { grid-column: 1 / -1; border-top: 1px dashed var(--line); margin: 4px 0; }
+.seg-bar { display: flex; gap: 2px; height: 24px; }
+.seg { height: 100%; border-radius: 4px; display: flex; align-items: center; padding-left: 5px; font-size: 0.72rem; font-weight: 600; overflow: hidden; white-space: nowrap; min-width: 2px; cursor: default; }
+.seg:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+@media (max-width: 560px) {
+  .types { grid-template-columns: minmax(0, 1fr) 36px; }
+  .types .tn { grid-column: 1 / -1; text-align: left; margin-top: 4px; }
+  .types .head.h-name { display: none; }
+}
+.tip { position: fixed; pointer-events: none; z-index: 20; background: var(--ink); color: var(--bg); font-size: 0.8rem; line-height: 1.4; padding: 6px 9px; border-radius: 6px; max-width: 240px; opacity: 0; transition: opacity .1s; }
+.tip.on { opacity: 1; }
+details { font-size: 0.85rem; color: var(--ink-2); }
+summary { cursor: pointer; color: var(--accent); }
+summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.tbl-wrap { overflow-x: auto; margin-top: 8px; }
+table { border-collapse: collapse; font-size: 0.82rem; font-variant-numeric: tabular-nums; min-width: 100%; }
+th, td { padding: 4px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--ink-3); font-weight: 500; }
+
+/* in-house strips: one strip per rung, own scale */
+.strips { display: flex; flex-direction: column; gap: 6px; }
+.strip { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px; align-items: center; }
+.strip-lab b { display: block; font-family: var(--font-display); font-weight: 600; font-size: 0.92rem; }
+.strip-lab span { font-size: 0.75rem; color: var(--ink-3); }
+.strip-track { position: relative; height: 46px; }
+.strip-track .base { position: absolute; left: 0; right: 0; top: 18px; height: 2px; background: var(--line); }
+.strip-track .t { position: absolute; top: 28px; font-size: 0.68rem; color: var(--ink-3); font-family: var(--font-mono); transform: translateX(-50%); }
+.dot { position: absolute; top: 13px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--ink-3); opacity: .55; outline: 2px solid var(--surface); }
+.mine { position: absolute; top: 11px; width: 16px; height: 16px; margin-left: -8px; background: var(--accent); outline: 2px solid var(--surface); }
+.mine.l9 { border-radius: 50%; }
+.mine.l32 { transform: rotate(45deg); width: 14px; height: 14px; margin-left: -7px; top: 12px; }
+.mine-lab { position: absolute; top: -4px; font-size: 0.68rem; font-weight: 600; color: var(--accent); transform: translateX(-50%); white-space: nowrap; }
+.dot:focus-visible, .mine:focus-visible { outline: 2px solid var(--ink); }
+.legend .sw-dot { border-radius: 50%; background: var(--ink-3); opacity: .55; }
+.legend .sw-l9 { border-radius: 50%; background: var(--accent); }
+.legend .sw-l32 { background: var(--accent); transform: rotate(45deg) scale(.85); }
+@media (max-width: 560px) { .strip { grid-template-columns: 1fr; gap: 0; } }
+
+.points { display: flex; flex-direction: column; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.points li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; }
+.points .k { font-family: var(--font-mono); font-weight: 600; color: var(--accent); padding-top: 1px; }
+.points b { font-weight: 600; }
+.note { font-size: 0.85rem; color: var(--ink-2); border-left: 3px solid var(--line); padding-left: 12px; }
+footer { font-size: 0.78rem; color: var(--ink-3); border-top: 1px solid var(--line); padding-top: 16px; display: flex; flex-direction: column; gap: 4px; }
+@media (prefers-reduced-motion: reduce) { .tip { transition: none; } }
+</style>
+
+<div class="wrap">
+
+  <header class="hero">
+    <div class="eyebrow">BSc thesis · evaluation results · 29 Nov 2026</div>
+    <h1>Do sparse-autoencoder latents in ESM-2 find modification sites?</h1>
+    <p class="answer">Yes, many do, but few are <strong>specific</strong>. Thousands of latents fire at modification
+      sites on proteins they were never chosen on. Only 59 fire for one modification and not for its relatives, and
+      31 of those are used by ESM-2. <strong>N-glycosylation is the clear success.</strong></p>
+  </header>
+
+  <section aria-labelledby="s-latent">
+    <div class="eyebrow">First, what is a latent?</div>
+    <h2 id="s-latent">A latent is one small, readable unit inside ESM-2's state</h2>
+    <div class="latent">
+      <div class="card flow" aria-label="Diagram: from one amino acid to ESM-2's numbers to SAE latents">
+        <div class="flow-step"><span class="lab">one amino acid</span><span><span class="res-chip">N</span></span></div>
+        <div class="flow-arrow">↓ ESM-2 reads the whole protein</div>
+        <div class="flow-step"><span class="lab">ESM-2's state<br>(320 or 1,280 numbers, mixed)</span>
+          <div class="cells esm" id="esm-cells"></div></div>
+        <div class="flow-arrow">↓ the SAE rewrites it</div>
+        <div class="flow-step"><span class="lab">SAE latents<br>(thousands, almost all off)</span>
+          <div class="cells sae" id="sae-cells"></div></div>
+        <p class="cap">Each square is one latent. Most are off (grey); a few fire (blue). We look for latents like the
+          orange one, which fire mainly at modified residues.</p>
+      </div>
+      <div class="defs">
+        <p><b>ESM-2</b> is a protein language model. For every amino acid in a protein it computes a long list of
+          numbers. The numbers mix many features together, so no single number is readable.</p>
+        <p><b>A sparse autoencoder (SAE)</b> rewrites that list as a much longer one (4,096 or 10,240 entries), in
+          which only about 100 to 190 are switched on at a time.</p>
+        <p><b>A latent</b> is one entry in that longer list. It "fires" when it recognises some pattern. Because so few
+          fire at once, each one tends to mean something on its own.</p>
+        <p><b>A candidate</b> is a latent that N3 picked because it fires unusually often at one modification's sites.</p>
+      </div>
+    </div>
+    <div class="card seq" aria-label="Illustration of one latent firing along a protein sequence">
+      <div class="seq-row" aria-hidden="true">
+        <div class="act"><span style="height:6%"></span></div><div class="act"><span style="height:8%"></span></div>
+        <div class="act"><span style="height:5%"></span></div><div class="act"><span style="height:12%"></span></div>
+        <div class="act"><span style="height:100%"></span></div><div class="act"><span style="height:22%"></span></div>
+        <div class="act"><span style="height:30%"></span></div><div class="act"><span style="height:7%"></span></div>
+        <div class="act"><span style="height:4%"></span></div><div class="act"><span style="height:6%"></span></div>
+        <div class="act"><span style="height:5%"></span></div>
+      </div>
+      <div class="seq-row">
+        <div class="res">G</div><div class="res">L</div><div class="res">K</div><div class="res">A</div>
+        <div class="res site">N</div><div class="res">V</div><div class="res">T</div><div class="res">Y</div>
+        <div class="res">R</div><div class="res">E</div><div class="res">P</div>
+      </div>
+      <p class="cap">Illustration: one latent's strength (blue) along a protein. It peaks at a glycosylated asparagine
+        in the motif N-x-S/T. The question is whether such a pattern is real, specific and used.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="s-pipe">
+    <div class="eyebrow">How the evaluation works</div>
+    <h2 id="s-pipe">Four stages, each feeding the next</h2>
+    <div class="pipe">
+      <div class="stage"><span class="tag">N1</span><h3>Build the data</h3>
+        <p>Human proteins with known modification sites, split into a discovery set and a holdout set with no close
+          relatives across the split.</p>
+        <div class="big num">495,435<small>sites on 18,128 proteins, 21 PTM types</small></div></div>
+      <div class="stage"><span class="tag">N2</span><h3>Check the SAEs</h3>
+        <p>Run ESM-2 and released SAEs. Keep only SAEs that rebuild ESM-2 well (at least 90% of the loss recovered).</p>
+        <div class="big num">11 of 21<small>released SAEs pass the quality check</small></div></div>
+      <div class="stage"><span class="tag">N3</span><h3>Pick candidates</h3>
+        <p>For each SAE and PTM type, the 20 latents most significantly enriched at sites, chosen on discovery
+          proteins only.</p>
+        <div class="big num">4,620<small>candidates (11 SAEs × 21 types × 20)</small></div></div>
+      <div class="stage"><span class="tag">N4</span><h3>Test them</h3>
+        <p>Each candidate climbs a four-rung ladder on holdout proteins. Every rung is compared with chance.</p>
+        <div class="big num">4 rungs<small>4,400 candidates in scope*</small></div></div>
+    </div>
+    <p class="small">* Neddylation (220 candidates) is left out of the ladder: it has only 99 holdout sites, below the
+      200-site floor.</p>
+  </section>
+
+  <section aria-labelledby="s-ladder">
+    <div class="eyebrow">The ladder</div>
+    <h2 id="s-ladder">Climbing from "fires at sites" to "ESM-2 uses it"</h2>
+    <p class="muted">Candidates start at the bottom. A candidate is tested on a rung only if it passed the one below.
+      Each rung names a way a latent can fool us, shows a latent that fails there, and gives the count that passed
+      against the count chance alone would give.</p>
+
+    <div class="ladder" id="ladder" role="list"></div>
+
+    <details><summary>Show as table</summary><div class="tbl-wrap"><table id="ladder-table"></table></div></details>
+    <p class="note">Every rung is far above chance, so the counts are not luck. The big drop is at rung 3: most
+      latents that fire at a modification fire just as much at related modifications.</p>
+  </section>
+
+  <section aria-labelledby="s-types">
+    <div class="eyebrow">Results by PTM type</div>
+    <h2 id="s-types">Where it works, and where it stops</h2>
+    <p class="muted">Each bar is one PTM type's 220 candidates (20 per SAE), coloured by the highest rung they
+      reached. The right column counts latents that reach the top.</p>
+    <figure class="chart">
+      <figcaption class="chart-title">Highest rung reached, per PTM type</figcaption>
+      <div class="legend" id="type-legend"></div>
+      <div class="types" id="types"></div>
+      <details><summary>Show as table</summary><div class="tbl-wrap"><table id="types-table"></table></div></details>
+    </figure>
+    <p class="note">Palmitoylation's rung-2 count (5) is no higher than chance would give (3.4), so its later passes
+      are weak evidence.</p>
+  </section>
+
+  <section aria-labelledby="s-ours">
+    <div class="eyebrow">Our own SAEs so far</div>
+    <h2 id="s-ours">Our first SAE design: behind on the lower rungs, level at the top</h2>
+    <p class="muted">We trained one design (BatchTopK, 10,240 latents, on ESM-2 650M) at two layers, 9 and 32, and
+      ran both through the same ladder. Each SAE has 400 candidates in scope. Each strip has its own scale.</p>
+    <figure class="chart">
+      <figcaption class="chart-title">Candidates per SAE that pass each rung</figcaption>
+      <div class="legend"><span><i class="sw-dot"></i>published SAEs (11)</span>
+        <span><i class="sw-l9"></i>ours, layer 9</span><span><i class="sw-l32"></i>ours, layer 32</span></div>
+      <div class="strips" id="strips"></div>
+      <details><summary>Show as table</summary><div class="tbl-wrap"><table id="strips-table"></table></div></details>
+    </figure>
+    <ul class="points">
+      <li><span class="k">↓</span><p><b>Fewer real and unconfounded latents.</b> Against each of the 11 published SAEs, ours
+        are significantly behind at rung 1 in 22 of 22 comparisons, and at rung 2 in 13 of 22.</p></li>
+      <li><span class="k">=</span><p><b>Level where it matters most.</b> At rungs 3 and 4 no comparison differs. All 6 of
+        our specific latents (4 N-glycosylation, 2 arginine methylation) are used by ESM-2.</p></li>
+      <li><span class="k">→</span><p><b>Next.</b> Change the training data and objective (for example balancing protein
+        families and removing each protein's average state), with several seeds per design.</p></li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="s-mean">
+    <div class="eyebrow">What it means</div>
+    <h2 id="s-mean">Three points to take away</h2>
+    <ul class="points">
+      <li><span class="k">1</span><p><b>The signal is real and widespread.</b> In every PTM type, latents chosen on one
+        set of proteins still fire at sites on new proteins.</p></li>
+      <li><span class="k">2</span><p><b>Specificity is the bottleneck.</b> Most latents mark "a residue that is likely to
+        be modified", not one particular modification. A simple supervised probe of ESM-2 hits the same wall, so much
+        of this limit lies in ESM-2 and the labels, not only in the SAEs.</p></li>
+      <li><span class="k">3</span><p><b>N-glycosylation is the clear case.</b> It has a sharp sequence motif (N-x-S/T),
+        specific latents in all 11 SAEs, and 26 of the 31 latents that ESM-2 uses.</p></li>
+    </ul>
+    <p class="muted">Next: retrain our own SAEs with the changes above and put them through the same ladder.</p>
+  </section>
+
+  <footer>
+    <span>Published SAEs only (11). Final evaluation run of 26–28 Nov 2026; all numbers from the frozen N4 tables.</span>
+    <span class="mono">N4/final_tables/published_ladder.csv · published_chance_levels.csv</span>
+    <span>Rung-1 chance (7.8) is computed on a like-for-like count where 3,288 candidates pass, so its "× chance"
+      uses 3,288. Rung 4 was judged for 58 of the 59 specific latents; one result was not resolved.</span>
+  </footer>
+</div>
+
+<div class="tip" id="tip" role="tooltip"></div>
+
+<script>
+// rungs bottom (1) to top (4); counts from published_ladder.csv / published_chance_levels.csv
+const RUNGS = [
+  { k: 1, name: "Real", c: "--r1", ink: "--r1-ink",
+    q: "Does it still fire more at sites than at the same amino acid elsewhere, on new proteins it was never chosen on?",
+    fail: "a latent that looked enriched on the discovery proteins by luck; on the holdout proteins it fires no more at sites than elsewhere.",
+    n: 3922, of: "out of 4,400", chance: 7.79, like: 3288 },
+  { k: 2, name: "Not confounded", c: "--r2", ink: "--r2-ink",
+    q: "A confound is something other than the modification that explains the firing. Does the link survive when sites are compared with non-sites that are just as exposed and ordered, away from the protein ends, and inside each protein family?",
+    fail: "a \"surface loop\" detector. Many sites sit in exposed loops, so it looks enriched, but against equally exposed non-sites the link disappears.",
+    n: 906, of: "out of 3,922", chance: 20.7 },
+  { k: 3, name: "Specific", c: "--r3", ink: "--r3-ink",
+    q: "Does it prefer this modification over others, on the same amino acid and on different ones?",
+    fail: "a \"modified lysine\" detector. It fires at acetylated, succinylated and ubiquitinated lysines alike, so it does not mean acetylation.",
+    n: 59, of: "out of 906", chance: 2.27 },
+  { k: 4, name: "Used by ESM-2", c: "--r4", ink: "--r4-ink",
+    q: "Switch the latent off inside ESM-2. Do ESM-2's predictions at the sites change more than when we switch off 40 look-alike latents (same firing rate, same size)?",
+    fail: "a latent that marks sites, but removing it disturbs ESM-2 no more than removing a look-alike. ESM-2 does not rely on it.",
+    n: 31, of: "out of 58 judged", chance: 2.83 },
+];
+const fmt = n => n.toLocaleString("en-US");
+
+// latent explainer squares
+(function () {
+  const esm = document.getElementById("esm-cells"), sae = document.getElementById("sae-cells");
+  const shades = [0.25, 0.9, 0.5, 0.7, 0.35, 1, 0.6, 0.45, 0.8, 0.3, 0.65, 0.55, 0.95, 0.4, 0.75, 0.5, 0.85, 0.3, 0.6, 0.7, 0.45, 0.9, 0.35, 0.65];
+  shades.forEach(s => { const i = document.createElement("i"); i.style.opacity = s; esm.appendChild(i); });
+  for (let j = 0; j < 48; j++) { const i = document.createElement("i");
+    if (j === 9 || j === 30) i.className = "on"; if (j === 21) i.className = "hit"; sae.appendChild(i); }
+})();
+
+// the ladder: top rung first in the DOM
+const L = document.getElementById("ladder");
+const topRow = document.createElement("div"); topRow.className = "top";
+topRow.innerHTML = `<span></span><p>Top: the latent is real, not confounded, specific, and used by ESM-2.</p>`;
+L.appendChild(topRow);
+[...RUNGS].reverse().forEach(r => {
+  const times = Math.round((r.like || r.n) / r.chance);
+  const row = document.createElement("div"); row.className = "step"; row.setAttribute("role", "listitem");
+  row.innerHTML = `
+    <div class="rung-bar" style="background:var(${r.c})"><span class="rung-no" style="color:var(${r.ink})">${r.k}</span></div>
+    <div class="step-card">
+      <h3>Rung ${r.k} · ${r.name}</h3>
+      <p class="q">${r.q}</p>
+      <p class="fails"><b>Fails here:</b> ${r.fail}</p>
+      <div class="score num"><span class="n">${fmt(r.n)}</span><span class="of">passed, ${r.of}</span>
+        <span class="ch">chance: <b>${r.chance}</b></span><span class="x">${times}× chance</span></div>
+    </div>`;
+  L.appendChild(row);
+});
+const foot = document.createElement("div"); foot.className = "foot";
+foot.innerHTML = `<div class="ground"></div><p><b>4,400 candidates</b> start at the bottom (20 per SAE and PTM type).</p>`;
+L.appendChild(foot);
+document.getElementById("ladder-table").innerHTML =
+  "<tr><th>Rung</th><th>Passed</th><th>Out of</th><th>Expected by chance</th><th>Times chance</th></tr>" +
+  RUNGS.map(r => `<tr><td>${r.k} · ${r.name}</td><td>${fmt(r.n)}</td><td>${r.of.replace("out of ", "")}</td><td>${r.chance}</td><td>${Math.round((r.like || r.n) / r.chance)}</td></tr>`).join("");
+
+// per-type stacked bars: highest rung reached [not real, 1, 2, 3, 4]; 220 candidates each
+const TYPES = [
+  ["N-glycosylation", 0, 116, 60, 18, 26], ["methylation (R)", 51, 138, 21, 6, 4],
+  ["palmitoylation", 69, 146, 1, 3, 1], ["β-hydroxybutyrylation", 14, 185, 20, 1, 0],
+  ["S-nitrosylation", 41, 3, 176, 0, 0], ["O-GlcNAcylation", 0, 135, 85, 0, 0],
+  ["sulfoxidation", 8, 133, 79, 0, 0], ["2-hydroxyisobutyrylation", 2, 152, 66, 0, 0],
+  ["malonylation", 3, 152, 65, 0, 0], ["crotonylation", 8, 150, 62, 0, 0],
+  ["succinylation", 12, 149, 59, 0, 0], ["sumoylation", 107, 78, 35, 0, 0],
+  ["O-glycosylation", 0, 186, 34, 0, 0], ["glutathionylation", 18, 184, 18, 0, 0],
+  ["phosphorylation (Y)", 0, 204, 16, 0, 0], ["methylation (K)", 28, 176, 16, 0, 0],
+  ["phosphorylation (S/T)", 0, 209, 11, 0, 0], ["ubiquitination", 0, 209, 11, 0, 0],
+  ["acetylation", 3, 209, 8, 0, 0], ["glycation", 114, 102, 4, 0, 0],
+];
+const STEP = [
+  { name: "not real", c: "--r0", ink: "--r0-ink" },
+  { name: "stopped at rung 1 (real)", c: "--r1", ink: "--r1-ink" },
+  { name: "stopped at rung 2 (not confounded)", c: "--r2", ink: "--r2-ink" },
+  { name: "stopped at rung 3 (specific)", c: "--r3", ink: "--r3-ink" },
+  { name: "reached rung 4 (used)", c: "--r4", ink: "--r4-ink" },
+];
+const tip = document.getElementById("tip");
+function bindTip(el, html) {
+  el.tabIndex = 0; el.setAttribute("aria-label", html.replace(/<[^>]+>/g, " "));
+  const show = (x, y) => { tip.innerHTML = html; tip.classList.add("on");
+    const r = tip.getBoundingClientRect();
+    tip.style.left = Math.min(x + 12, window.innerWidth - r.width - 8) + "px";
+    tip.style.top = Math.max(8, y - r.height - 10) + "px"; };
+  el.addEventListener("mousemove", e => show(e.clientX, e.clientY));
+  el.addEventListener("mouseleave", () => tip.classList.remove("on"));
+  el.addEventListener("focus", () => { const b = el.getBoundingClientRect(); show(b.left + b.width / 2, b.top); });
+  el.addEventListener("blur", () => tip.classList.remove("on"));
+}
+document.getElementById("type-legend").innerHTML = STEP.map(s => `<span><i style="background:var(${s.c})"></i>${s.name}</span>`).join("");
+const T = document.getElementById("types");
+T.innerHTML = `<span class="head h-name"></span><span class="head">220 candidates each</span><span class="head" style="text-align:right">used</span>`;
+TYPES.forEach((t, i) => {
+  if (i === 4) { const s = document.createElement("div"); s.className = "sep"; T.appendChild(s); }
+  const [name, ...parts] = t, total = parts.reduce((a, b) => a + b, 0);
+  const nm = document.createElement("span"); nm.className = "tn"; nm.textContent = name; nm.title = name;
+  const bar = document.createElement("div"); bar.className = "seg-bar";
+  parts.forEach((v, k) => {
+    if (!v) return;
+    const s = document.createElement("div"); s.className = "seg num";
+    s.style.flex = `${v} 1 0`; s.style.background = `var(${STEP[k].c})`; s.style.color = `var(${STEP[k].ink})`;
+    if (v / total >= 0.07) s.textContent = v;
+    bindTip(s, `<b>${name}</b><br>${STEP[k].name}: ${v} of ${total}`);
+    bar.appendChild(s);
+  });
+  const u = document.createElement("span"); u.className = "tu" + (parts[4] ? "" : " zero"); u.textContent = parts[4];
+  T.append(nm, bar, u);
+});
+// in-house vs published, per SAE (published_ladder.csv / inhouse_ladder.csv, in scope, 400 candidates per SAE)
+const PUB = { "A:32": [338, 61, 6, 3], "A:33": [343, 59, 5, 3], "A:4": [365, 113, 6, 2], "B:33": [330, 38, 2, 1],
+  "B:9": [353, 63, 3, 2], "C:1": [363, 112, 2, 1], "C:2": [375, 119, 8, 5], "C:3": [362, 107, 11, 7],
+  "C:4": [369, 113, 8, 3], "C:5": [358, 50, 4, 4], "C:6": [366, 71, 4, 0] };
+const MINE = { "layer 9": [288, 41, 3, 3], "layer 32": [278, 30, 3, 3] };
+const SCALES = [
+  { name: "1 · Real", max: 400, ticks: [0, 100, 200, 300, 400] },
+  { name: "2 · Not confounded", max: 150, ticks: [0, 50, 100, 150] },
+  { name: "3 · Specific", max: 12, ticks: [0, 4, 8, 12] },
+  { name: "4 · Used", max: 8, ticks: [0, 2, 4, 6, 8] },
+];
+const SP = document.getElementById("strips");
+SCALES.forEach((sc, k) => {
+  const row = document.createElement("div"); row.className = "strip";
+  const lab = document.createElement("div"); lab.className = "strip-lab";
+  const pubVals = Object.values(PUB).map(v => v[k]).sort((a, b) => a - b);
+  lab.innerHTML = `<b>${sc.name}</b><span>published ${pubVals[0]}–${pubVals[pubVals.length - 1]}; ours ${MINE["layer 9"][k]} and ${MINE["layer 32"][k]}</span>`;
+  const tr = document.createElement("div"); tr.className = "strip-track";
+  const x = v => (v / sc.max * 100) + "%";
+  tr.innerHTML = `<div class="base"></div>` + sc.ticks.map(t => `<span class="t" style="left:${x(t)}">${t}</span>`).join("");
+  Object.entries(PUB).forEach(([id, v]) => { const d = document.createElement("i"); d.className = "dot"; d.style.left = x(v[k]);
+    bindTip(d, `<b>${id}</b> (published)<br>${sc.name}: ${v[k]} of 400`); tr.appendChild(d); });
+  Object.entries(MINE).forEach(([id, v], j) => { const m = document.createElement("i"); m.className = "mine " + (j ? "l32" : "l9");
+    m.style.left = x(v[k]); bindTip(m, `<b>ours, ${id}</b><br>${sc.name}: ${v[k]} of 400`); tr.appendChild(m); });
+  const same = MINE["layer 9"][k] === MINE["layer 32"][k];
+  Object.entries(MINE).forEach(([id, v], j) => { if (same && j) return;
+    const l = document.createElement("span"); l.className = "mine-lab"; l.style.left = x(v[k]);
+    l.textContent = same ? "both ours" : (j ? "L32" : "L9");
+    if (!same) l.style.marginLeft = (MINE["layer 9"][k] > MINE["layer 32"][k] ? (j ? "-10px" : "10px") : (j ? "10px" : "-10px"));
+    tr.appendChild(l); });
+  row.append(lab, tr); SP.appendChild(row);
+});
+document.getElementById("strips-table").innerHTML =
+  "<tr><th>SAE</th><th>Rung 1</th><th>Rung 2</th><th>Rung 3</th><th>Rung 4</th></tr>" +
+  [...Object.entries(MINE).map(([k, v]) => [`ours, ${k}`, v]), ...Object.entries(PUB)]
+    .map(([k, v]) => `<tr><td>${k}</td>${v.map(n => `<td>${n}</td>`).join("")}</tr>`).join("");
+
+document.getElementById("types-table").innerHTML =
+  "<tr><th>PTM type</th><th>Not real</th><th>Rung 1</th><th>Rung 2</th><th>Rung 3</th><th>Rung 4 (used)</th></tr>" +
+  TYPES.map(t => `<tr><td>${t[0]}</td>${t.slice(1).map(v => `<td>${v}</td>`).join("")}</tr>`).join("");
+</script>
