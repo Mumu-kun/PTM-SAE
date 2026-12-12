@@ -21,8 +21,8 @@ Credentials come from ~/.kaggle/kaggle.json.
 
 import argparse
 import json
-import re
 import os
+import re
 import tempfile
 from pathlib import Path
 

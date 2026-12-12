@@ -33,13 +33,21 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 import torch
+from diagnose_activations import (
+    ACTIVATIONS_REPO,
+    ACTIVATIONS_SUBPATH,
+    CORPUS_REPO,
+)
 
-from diagnose_activations import ACTIVATIONS_REPO, ACTIVATIONS_SUBPATH, AMINO_ACIDS, CORPUS_REPO
 from ptm_sae.corpus.config import CFG
 from ptm_sae.extraction.reader import SafeTensorsReader
 from ptm_sae.runtime import resolve_data_root
 from ptm_sae.training.dataset import hydrate_corpus_file, partition_root
-from ptm_sae.training.residue_dominance import _AA_TO_INDEX, _UNKNOWN_INDEX, NUM_RESIDUE_CLASSES
+from ptm_sae.training.residue_dominance import (
+    _AA_TO_INDEX,
+    _UNKNOWN_INDEX,
+    NUM_RESIDUE_CLASSES,
+)
 from ptm_sae.training.train import MODEL_CLASS_BY_TYPE
 
 STRATA = ("K", "ST", "N", "Y", "R")

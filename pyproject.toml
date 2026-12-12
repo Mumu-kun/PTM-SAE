@@ -94,6 +94,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S106"]
 "notebooks/*" = ["E402", "F811", "B018", "BLE001", "S110", "T201"]
+"scripts/*" = ["S311"]  # random is used to sample residues and seeds, never for secrets
 
 [tool.ruff.format]
 quote-style = "double"

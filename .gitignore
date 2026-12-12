@@ -25,7 +25,8 @@ checkpoints/
 *.parquet
 *.log
 data/raw/
-data/processed/
+data/processed*/
+data/extract_input/
 data/shards/
 
 # Build artifacts
@@ -48,3 +49,9 @@ notebooks/executed_*.ipynb
 
 # Local run outputs (corpus builds, audits)
 runs/
+
+# Sweep output folders (the spec YAMLs in sweeps/ are tracked); same rule as remote_box.py's sync
+sweeps/*/
+
+# VibeWise learning-mode notes (local to the learner)
+.vibe-wise/

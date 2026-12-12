@@ -27,7 +27,11 @@ import torch
 from ptm_sae.extraction.reader import SafeTensorsReader
 from ptm_sae.runtime import resolve_data_root
 from ptm_sae.training.dataset import hydrate_corpus_file, partition_root
-from ptm_sae.training.residue_dominance import _AA_TO_INDEX, _UNKNOWN_INDEX, NUM_RESIDUE_CLASSES
+from ptm_sae.training.residue_dominance import (
+    _AA_TO_INDEX,
+    _UNKNOWN_INDEX,
+    NUM_RESIDUE_CLASSES,
+)
 
 ACTIVATIONS_REPO = "mustafa-muhaimin/ptm-sae-dataset"
 ACTIVATIONS_SUBPATH = "activations/esm2_t33_650M_UR50D/layer_24"
