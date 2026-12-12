@@ -18,10 +18,11 @@ Modular Sparse Autoencoders (SAEs) for Post-Translational Modification (PTM) Mec
  ┌────────────────────────────────────────────────────────┐
  │ Stage 1 & 2: Ingestion, Invariant Check & Partitioning │
  │  • Coordinate invariant: seq[pos - 1] == site.residue  │
- │  • HiGHS MILP 50% Homology Cluster Partitioning:       │
- │    - discovery_train (~70% tokens, 8,894 proteins)     │
- │    - discovery_val   (~10% tokens, 3,240 proteins)     │
- │    - held_out        (~20% tokens, 5,995 proteins)     │
+ │  • HiGHS MILP homology-cluster partitioning around     │
+ │    the partner's held-out set (rebuilt 2026-12):       │
+ │    - discovery_train (12,946 proteins, 5.25M tokens)   │
+ │    - discovery_val   (1,718 proteins, 0.75M tokens)    │
+ │    - held_out        (3,390 proteins, partner's test)  │
  └────────────────────────────┬───────────────────────────┘
                               │
                               ▼
@@ -47,22 +48,24 @@ Modular Sparse Autoencoders (SAEs) for Post-Translational Modification (PTM) Mec
 
 ```
 ptm-sae-engine/
-├── configs/                   # Model & extraction configurations (dev_8m, colab_650m)
+├── configs/        # Extraction (dev_8m, colab_650m) and SAE training YAMLs (TopK, BatchTopK, Gated, JumpReLU)
 ├── data/
-│   ├── raw/                   # External raw datasets (UniProt Swiss-Prot, CPLM 4.0)
-│   ├── processed/             # Harmonized proteins, PTM sites, split manifests
-│   └── acquisition_manifest.json  # Cryptographic SHA-256 provenance tracking
-├── docs/
-│   ├── adr/                   # Architecture Decision Records (ADR 0001, ADR 0002)
-│   └── research/              # Literature benchmarks, stratification, and PTM selection
-├── notebooks/
-│   └── kaggle_pipeline.ipynb   # Zero-setup Kaggle corpus-build + GPU extraction notebook
+│   ├── sample.fasta, acquisition_manifest.json   # bundled sample; SHA-256 provenance of the raw sources
+│   └── processed*/ # corpus tables (git-ignored; hydrated from the Hub)
+├── docs/           # adr/, research/ (thesis-journal.md is the running decision log), train-box-usage.md
+├── notebooks/      # kaggle_pipeline (extraction), train_sae and train_sae_k_probe, diagnose_activations
+├── proposal/       # thesis plans and grant paperwork (not synced to the GPU box)
+├── scripts/        # hand-run tools: remote_box, kaggle_run, verify_notebooks, analysis (see "Analysing results")
 ├── src/ptm_sae/
-│   ├── config.py              # Strict dataclass configurations & YAML parsing
-│   ├── data/                  # Ingestion adapters, invariant checking, MILP splitting
-│   ├── extraction/            # ESM-2 extractor, SafeTensors sharder, HF sync
-│   └── pipeline.py            # Unified end-to-end lifecycle runner
-└── tests/                     # Comprehensive test suite (100% passing)
+│   ├── config.py, runtime.py, pipeline.py   # configuration, platform/secrets helpers, lifecycle runner
+│   ├── corpus/     # verify, re-split (also around an external hold-out), upload; the build is on branch archive/corpus-build
+│   ├── data/       # ingestion, MILP splitter, Hub sync
+│   ├── extraction/ # ESM-2 extractor, SafeTensors sharder, Hub sync, reader
+│   ├── models/     # SAE architectures
+│   ├── training/   # config, batch-level data loader, train loop, sweeps, collapse canaries
+│   └── analysis/   # diagnostics and W&B readers
+├── sweeps/         # sweep specs (see sweeps/README.md); run outputs are git-ignored
+└── tests/
 ```
 
 ---
@@ -73,11 +76,14 @@ ptm-sae-engine/
 2. **CPLM 4.0 Human PTMs**: 298,634 experimental/curated lysine modification events (ubiquitin, acetylation, succinylation, etc.).
 3. **UniProt Curated Features**: Glycosylation, phosphorylation, methylation, and lipidation features.
 4. **Sequence Invariant Enforcement**: Every site coordinate is checked against the canonical FASTA sequence (`sequence[pos - 1] == site.residue`). Isoform drift or coordinate mismatches are logged to `mismatch_audit.tsv`.
-5. **Joint 3-Way Cluster Partition** (`ptm_sae.data.splitting`, details in `docs/thesis-meeting-split-strategy.md`): CD-HIT@40% clusters are assigned whole, by one MILP + local-search solve, so the partitions match on tokens, sites per PTM type, residues per stratum, cluster-size mix and labelled-protein share; a cd-hit-2d audit then merges any cluster pair still above 40% identity across a boundary.
-   - `discovery_train` (~70% of tokens): unsupervised SAE dictionary learning.
-   - `discovery_val` (~10% of tokens): SAE hyperparameter tuning, early stopping and the collapse canaries.
-   - `held_out` (~20% of tokens): strictly reserved for non-homologous evaluation.
-   - Re-split an already-built corpus without re-clustering: `uv run python -m ptm_sae.corpus.pipeline` (add `--skip-audit` where `cd-hit-2d` is unavailable).
+5. **Joint 3-Way Cluster Partition** (`ptm_sae.data.splitting`, method in `docs/thesis-meeting-split-strategy.md`): CD-HIT@40% clusters are assigned whole, by one MILP + local-search solve, so the partitions match on tokens, sites per PTM type, residues per stratum, cluster-size mix and labelled-protein share. Since 2026-12 the split is rebuilt around Member 2's held-out set, which stays exactly as they have it (decisions D15 to D20 in `docs/research/thesis-journal.md`):
+   - `discovery_train` (12,946 proteins, 5.25M tokens): unsupervised SAE dictionary learning.
+   - `discovery_val` (1,718 proteins, 0.75M tokens): hyperparameter tuning, early stopping, the collapse canaries; never filtered.
+   - `held_out` (3,390 proteins): the final test set, reserved for Member 2.
+   - `excluded` (74 proteins that share a homology group with the held-out set): used nowhere.
+   - Optional training-time filter: `train_exclusions: [partner_related]` in the training config drops the training proteins on the partner's exclusion list (2,100 of 12,946); the list is `train_exclusions.parquet`, built by `scripts/build_train_exclusions.py`.
+   - Rebuild a split without re-clustering: `uv run python -m ptm_sae.corpus.pipeline` (add `--skip-audit` where `cd-hit-2d` is unavailable; `--external-split` pins another party's held-out set).
+6. **Where the data lives (Hugging Face Hub):** corpus tables in `mustafa-muhaimin/ptm-sae-corpus` under `corpus_v2/`; activations in `mustafa-muhaimin/ptm-sae-dataset` under `activations/esm2_t33_650M_UR50D/layer_24_flat_v2/`, one flat pool of all 14,738 discovery proteins with a single manifest (partitions come from the corpus table, not from shard folders). The older `corpus/` and `layer_24/` hold the superseded split.
 
 > The code that built the corpus (steps 1-4: raw-source acquisition, label cascade, CD-HIT clustering) is archived on the git branch `archive/corpus-build`; the published corpus lives at the Hub dataset `mustafa-muhaimin/ptm-sae-corpus`. See `src/ptm_sae/corpus/README.md` for how to restore it.
 
@@ -111,11 +117,10 @@ uv run pytest tests/ -v
 uv run python -m ptm_sae.pipeline --config configs/dev_8m.yaml --sample-only
 ```
 
-### 4. Run Full Lifecycle (Automatic Tier 1 Acquisition)
+### 4. Extract Activations for the Published Corpus
 
 ```bash
-# Automatically downloads Swiss-Prot human proteome + CPLM 4.0 + UniProt features,
-# harmonizes datasets, generates 3-way split, and extracts activations:
+# Reads the published corpus tables, extracts activations, syncs them to your Hub repo and verifies the readback:
 uv run python -m ptm_sae.pipeline \
     --config configs/colab_650m.yaml \
     --remote-repo "your-hf-username/ptm-activations"
@@ -130,6 +135,8 @@ uv run python -m ptm_sae.pipeline \
 The same code and YAML configs run everywhere. Code lives in git (`main`); data and checkpoints live under a **data root** that relative config paths hang off: `$PTM_SAE_DATA_ROOT`, else `/kaggle/working` on Kaggle, else the repo root.
 
 **Kaggle / Colab:** open [notebooks/kaggle_pipeline.ipynb](notebooks/kaggle_pipeline.ipynb) (corpus + activation extraction) or [notebooks/train_sae.ipynb](notebooks/train_sae.ipynb) (SAE training). The first cells clone the repo, install the dependencies declared in `pyproject.toml`, and discover secrets (`HF_TOKEN`, `WANDB_API_KEY`, `GH_TOKEN`) from the platform's secret store.
+
+**The lab GPU box** is shared; drive it from this PC with `scripts/remote_box.py` (sync, guarded runs, results) and read [docs/train-box-usage.md](docs/train-box-usage.md) first.
 
 **Persistent Linux GPU box:**
 
@@ -198,6 +205,10 @@ uv run python -m ptm_sae.training.sweep --benchmark --config configs/train_topk_
 ```
 
 Each run gets its own checkpoint directory and W&B name/group/tags; a failed run is recorded and the others continue; re-launching resumes (finished runs skipped, interrupted ones continue from `latest/`); the end of the run prints a table of status, val MSE, explained variance, dead-latent fraction and throughput per run.
+
+### Analysing results
+
+Hand-run scripts, each documented in its own docstring: `scripts/analyze_checkpoints.py` (collapse, PTM selectivity, seed stability of trained SAEs), `scripts/linear_probe.py` (linear-probe ceiling and sequence-window baseline per PTM type), `scripts/crosstalk_residual_test.py` (is there pairwise structure left in a SAE residual), `scripts/diagnose_activations.py` (spectrum of the raw activations), `scripts/promote_checkpoint.py` (publish a chosen checkpoint). The running record of decisions and findings is [docs/research/thesis-journal.md](docs/research/thesis-journal.md).
 
 ---
 
