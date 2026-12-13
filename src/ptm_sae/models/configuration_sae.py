@@ -117,6 +117,42 @@ class StratifiedTopKSAEConfig(TopKSAEConfig):
         super().__init__(d_in=d_in, d_hidden=sum(self.head_widths), k=k, **kwargs)
 
 
+class BlockTopKSAEConfig(TopKSAEConfig):
+    """Configuration for the block TopK SAE: the dictionary is cut into contiguous blocks of latents, and each token may
+    only use the blocks visible to it; its `k` active latents are one TopK over everything it can see.
+
+    `block_mode` says which blocks a token sees:
+      shared_plus_head   block 0 is shared by every token; blocks 1.. are residue heads. A token sees the shared block and
+                         the head `residue_head` assigns to its amino acid (a head index, so block = head + 1).
+      own_plus_router    one block per residue head (`residue_head` indexes the blocks). A token sees its own block plus the
+                         `router_chosen` best-scoring other blocks of a learned linear router on the activation.
+      router_only        no residue knowledge: a token sees the `router_chosen` best-scoring blocks of the router.
+    `block_widths` sets each block's number of latents, `d_hidden` is their sum; `head_names` only labels residue heads.
+    """
+
+    model_type = "ptm-sae-block-topk"
+    BLOCK_MODES = ("shared_plus_head", "own_plus_router", "router_only")
+
+    def __init__(
+        self,
+        d_in: int = 1280,
+        block_widths: list[int] | tuple[int, ...] = (4096,),
+        block_mode: str = "router_only",
+        router_chosen: int = 1,
+        residue_head: list[int] | None = None,
+        head_names: list[str] | None = None,
+        d_hidden: int | None = None,  # derived; accepted only because a saved config carries it
+        k: int = 32,
+        **kwargs,
+    ):
+        self.block_widths = [int(width) for width in block_widths]
+        self.block_mode = block_mode
+        self.router_chosen = int(router_chosen)
+        self.residue_head = list(residue_head) if residue_head is not None else [0] * 21
+        self.head_names = list(head_names) if head_names is not None else None
+        super().__init__(d_in=d_in, d_hidden=sum(self.block_widths), k=k, **kwargs)
+
+
 class GatedSAEConfig(SAEConfig):
     """Configuration for Gated SAE: a hard gate (which latents fire) trained separately from
     a magnitude path (how strong), avoiding L1 shrinkage without needing a straight-through

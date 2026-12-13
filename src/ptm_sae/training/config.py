@@ -27,7 +27,7 @@ class SAETrainingConfig(BaseModel):
     hyperparameter combination — e.g. TopK k=32 width=4096). One YAML file per run."""
 
     # Architecture
-    sae_type: Literal["topk", "jumprelu", "batchtopk", "gated", "stratified_topk"] = "topk"
+    sae_type: Literal["topk", "jumprelu", "batchtopk", "gated", "stratified_topk", "block_topk"] = "topk"
     d_in: int = 1280
     d_hidden: int = 4096
     k: int = 32  # TopK / BatchTopK only
@@ -53,6 +53,12 @@ class SAETrainingConfig(BaseModel):
     # number of active latents per token inside its head.
     head_residues: list[str] | None = None
     head_widths: list[int] | None = None
+    # Block TopK only (see BlockTopKSAEConfig): block_widths must sum to d_hidden; shared_plus_head has one more block than
+    # head_residues (block 0 is the shared one), own_plus_router has one block per head_residues entry, router_only takes no
+    # head_residues. router_chosen is the number of blocks the learned router adds (own_plus_router) or picks (router_only).
+    block_mode: Literal["shared_plus_head", "own_plus_router", "router_only"] | None = None
+    block_widths: list[int] | None = None
+    router_chosen: int | None = None
 
     # Optimization — no silent defaults for total_steps: corpus-size-dependent, must be set per run.
     total_steps: int
@@ -157,12 +163,36 @@ class SAETrainingConfig(BaseModel):
             if self.enable_collapse_check or self.enable_residue_dominance_check:
                 raise ValueError("the collapse canaries need no per-token residue routing and are not supported for sae_type='stratified_topk' (collapse is excluded by construction)")
             self.residue_head_table()  # validates the letters
+        if self.sae_type == "block_topk":
+            if self.block_mode is None or self.block_widths is None:
+                raise ValueError("block_mode and block_widths are required for sae_type='block_topk'")
+            if sum(self.block_widths) != self.d_hidden:
+                raise ValueError(f"block_widths must sum to d_hidden: {sum(self.block_widths)} != {self.d_hidden}")
+            if self.block_mode != "shared_plus_head" and self.router_chosen is None:
+                raise ValueError(f"router_chosen is required for block_mode={self.block_mode!r}")
+            if self.block_mode == "router_only":
+                if self.head_residues is not None:
+                    raise ValueError("block_mode='router_only' knows no residues: leave head_residues out")
+            else:
+                if self.head_residues is None:
+                    raise ValueError(f"head_residues is required for block_mode={self.block_mode!r}")
+                n_blocks = len(self.head_residues) + (self.block_mode == "shared_plus_head")
+                if len(self.block_widths) != n_blocks:
+                    raise ValueError(f"block_mode={self.block_mode!r} with {len(self.head_residues)} heads needs {n_blocks} block_widths, got {len(self.block_widths)}")
+                self.residue_head_table()  # validates the letters
+            if self.enable_collapse_check or self.enable_residue_dominance_check:
+                raise ValueError("the collapse canaries are not supported for sae_type='block_topk' (they score a plain model's latents)")
         if not 0 <= self.min_partition_coverage <= 1:
             raise ValueError(f"min_partition_coverage must be in [0, 1], got {self.min_partition_coverage}")
         if self.gpu_memory_fraction is not None and not 0 < self.gpu_memory_fraction <= 1:
             raise ValueError(f"gpu_memory_fraction must be in (0, 1], got {self.gpu_memory_fraction}")
         if self.collapse_check_interval_steps is None:
             self.collapse_check_interval_steps = 5 * self.eval_interval_steps
+
+    @property
+    def routes_by_residue(self) -> bool:
+        """Whether the architecture reads each token's amino acid, so batches must carry residue codes."""
+        return self.sae_type == "stratified_topk" or (self.sae_type == "block_topk" and self.block_mode != "router_only")
 
     def residue_head_table(self) -> list[int]:
         """Head index of each residue code (0..NUM_RESIDUE_CLASSES-1) for the stratified SAE."""

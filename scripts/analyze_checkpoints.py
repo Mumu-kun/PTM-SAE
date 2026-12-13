@@ -50,7 +50,7 @@ from diagnose_activations import (
 
 from ptm_sae.corpus.config import CFG
 from ptm_sae.extraction.reader import SafeTensorsReader
-from ptm_sae.models import StratifiedTopKSAEModel
+from ptm_sae.models import BlockTopKSAEModel, StratifiedTopKSAEModel
 from ptm_sae.runtime import resolve_data_root
 from ptm_sae.training.dataset import hydrate_corpus_file, partition_root
 from ptm_sae.training.residue_dominance import (
@@ -69,8 +69,8 @@ MODEL_BY_TYPE = {cls.config_class.model_type: cls for cls in MODEL_CLASS_BY_TYPE
 
 
 def forward(model, batch: torch.Tensor, residue_codes: torch.Tensor):
-    """The model's output on `batch`: a stratified SAE routes each token to its head by residue code, the others ignore it."""
-    return model(batch, residue_codes) if isinstance(model, StratifiedTopKSAEModel) else model(batch)
+    """The model's output on `batch`: a stratified or block SAE reads each token's residue code (a router-only block SAE ignores it), the others do not take one."""
+    return model(batch, residue_codes) if isinstance(model, StratifiedTopKSAEModel | BlockTopKSAEModel) else model(batch)
 
 
 def ap_and_best_f1(scores: torch.Tensor, positive: torch.Tensor, chunk: int = 256, exclude: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
@@ -337,7 +337,7 @@ def main() -> None:
         if untrained:
             model = model_class(model_class.config_class.from_pretrained(run_dir / "latest"))
             sample = torch.randperm(n)[:20_000]
-            if model_class is StratifiedTopKSAEModel:
+            if issubclass(model_class, StratifiedTopKSAEModel | BlockTopKSAEModel):
                 model.initialize_bias_from_data(x[sample].float(), codes[sample])
             else:
                 model.initialize_bias_from_data(x[sample].float())

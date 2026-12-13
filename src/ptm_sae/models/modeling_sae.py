@@ -26,6 +26,7 @@ from transformers.utils import ModelOutput
 
 from ptm_sae.models.configuration_sae import (
     BatchTopKSAEConfig,
+    BlockTopKSAEConfig,
     GatedSAEConfig,
     JumpReLUSAEConfig,
     SAEConfig,
@@ -350,6 +351,102 @@ class StratifiedTopKSAEModel(SAEPreTrainedModel):
         for head in range(len(self.head_slices)):
             tokens = scaled[heads == head]
             self.b_dec[head].copy_(_geometric_median(tokens) if len(tokens) else overall)
+
+
+class BlockTopKSAEModel(SAEPreTrainedModel):
+    """Block TopK SAE: one dictionary (a single `W_enc` / `W_dec` / `b_enc` / `b_dec`, exactly as in plain TopK) cut into
+    contiguous blocks of latents, with a per-token rule for which blocks the token may use (see `BlockTopKSAEConfig`).
+    The token's `k` active latents are one TopK over the latents it can see, so L0 equals k and a plain TopK SAE is the
+    special case in which every block is visible. Only the visibility differs from plain TopK, which is the point: a
+    token that sees a fraction of the dictionary should reconstruct like a plain SAE of that width, and these designs
+    ask how much of that cost the shared block or the router wins back.
+
+    The router is a linear layer on the (scaled, centred, detached) activation. Choosing blocks is discrete, so a routed
+    block's activations are multiplied by `1 + (p - p.detach())` with p the router's softmax score: exactly 1 in the
+    forward pass, but the router receives the gradient of the loss with respect to the block's strength. No
+    load-balancing term is added: block usage is read from `visible_blocks` afterwards. AuxK is not supported.
+    """
+
+    config_class = BlockTopKSAEConfig
+
+    def __init__(self, config: BlockTopKSAEConfig):
+        super().__init__(config)
+        mode, widths, chosen = config.block_mode, config.block_widths, config.router_chosen
+        if config.auxk_coefficient > 0:
+            raise ValueError("AuxK is not supported by the block SAE (auxk_coefficient must be 0)")
+        if mode not in config.BLOCK_MODES:
+            raise ValueError(f"block_mode must be one of {config.BLOCK_MODES}, got {mode!r}")
+        ascending = sorted(widths)
+        if mode == "shared_plus_head":
+            n_heads, fewest_visible = len(widths) - 1, widths[0] + min(widths[1:], default=0)
+        elif mode == "own_plus_router":
+            if not 0 < chosen < len(widths):
+                raise ValueError(f"router_chosen ({chosen}) must be in (0, number of blocks={len(widths)}) for own_plus_router")
+            n_heads, fewest_visible = len(widths), sum(ascending[: chosen + 1])
+        else:
+            if not 0 < chosen <= len(widths):
+                raise ValueError(f"router_chosen ({chosen}) must be in (0, number of blocks={len(widths)}] for router_only")
+            n_heads, fewest_visible = 0, sum(ascending[:chosen])
+        if self.needs_residue_codes and max(config.residue_head) >= n_heads:
+            raise ValueError(f"residue_head names head {max(config.residue_head)} but block_mode {mode!r} has {n_heads} heads")
+        if not 0 < config.k <= fewest_visible:
+            raise ValueError(f"k ({config.k}) must be in (0, fewest latents a token can see={fewest_visible}]")
+        self.k = config.k
+
+        self.b_enc = nn.Parameter(torch.zeros(config.d_hidden))
+        self.W_enc = nn.Parameter(self.W_dec.t().clone())
+        if mode != "shared_plus_head":
+            self.W_router = nn.Parameter(torch.randn(config.d_in, len(widths)))
+            self.b_router = nn.Parameter(torch.zeros(len(widths)))
+        self.post_init()
+
+    @property
+    def needs_residue_codes(self) -> bool:
+        return self.config.block_mode != "router_only"
+
+    def visible_blocks(self, activations: torch.Tensor, residue_codes: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """(visible, gate): which blocks each token may use (n, n_blocks, bool) and the straight-through gate of the routed
+        ones (n, n_blocks, value 1; None when nothing is routed)."""
+        config = self.config
+        visible = torch.zeros(len(activations), len(config.block_widths), dtype=torch.bool, device=activations.device)
+        if self.needs_residue_codes:
+            heads = torch.tensor(config.residue_head, dtype=torch.long, device=activations.device)[residue_codes]
+            visible[torch.arange(len(activations), device=activations.device), heads + (config.block_mode == "shared_plus_head")] = True
+        if config.block_mode == "shared_plus_head":
+            visible[:, 0] = True
+            return visible, None
+        logits = (activations * config.activation_scale - self.b_dec).detach() @ self.W_router + self.b_router
+        chosen = logits.masked_fill(visible, float("-inf")).topk(config.router_chosen, dim=-1).indices  # a token's own block is not up for routing
+        routed = torch.zeros_like(visible).scatter_(1, chosen, True)
+        probs = torch.softmax(logits, dim=-1)
+        return visible | routed, torch.where(routed, 1 + (probs - probs.detach()), torch.ones_like(probs))
+
+    def forward(self, activations: torch.Tensor, residue_codes: torch.Tensor | None = None) -> SAEOutput:
+        scale = self.config.activation_scale
+        visible, gate = self.visible_blocks(activations, residue_codes)
+        block_of_latent = torch.repeat_interleave(
+            torch.arange(len(self.config.block_widths), device=activations.device),
+            torch.tensor(self.config.block_widths, device=activations.device),
+        )
+        pre_acts = torch.relu((activations * scale - self.b_dec) @ self.W_enc + self.b_enc)
+        if gate is not None:
+            pre_acts = pre_acts * gate[:, block_of_latent]
+        # A latent the token cannot see is pushed below any visible one (all >= 0), so TopK never picks it.
+        topk_vals, topk_idx = torch.topk(pre_acts.masked_fill(~visible[:, block_of_latent], -1.0), self.k, dim=-1)
+        latents = torch.zeros_like(pre_acts).scatter_(-1, topk_idx, topk_vals)
+        reconstruction = (latents @ self.W_dec + self.b_dec) / scale
+        return SAEOutput(
+            reconstruction=reconstruction,
+            latents=latents,
+            mse_loss=self.reconstruction_loss(activations, reconstruction),
+            l0=latents.gt(0).sum(dim=-1).float().mean(),
+        )
+
+    @torch.no_grad()
+    def initialize_bias_from_data(self, sample_batch: torch.Tensor, residue_codes: torch.Tensor | None = None) -> None:
+        """One shared `b_dec` from the whole sample, as in plain TopK (`residue_codes` is accepted so the training loop
+        can call every residue-aware architecture the same way, and is not used)."""
+        super().initialize_bias_from_data(sample_batch)
 
 
 class _JumpReLUSTE(torch.autograd.Function):

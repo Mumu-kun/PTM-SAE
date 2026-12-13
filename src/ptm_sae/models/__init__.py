@@ -3,6 +3,7 @@ transformers.PreTrainedModel."""
 
 from ptm_sae.models.configuration_sae import (
     BatchTopKSAEConfig,
+    BlockTopKSAEConfig,
     GatedSAEConfig,
     JumpReLUSAEConfig,
     SAEConfig,
@@ -11,6 +12,7 @@ from ptm_sae.models.configuration_sae import (
 )
 from ptm_sae.models.modeling_sae import (
     BatchTopKSAEModel,
+    BlockTopKSAEModel,
     GatedSAEModel,
     JumpReLUSAEModel,
     SAEOutput,
@@ -22,6 +24,8 @@ from ptm_sae.models.modeling_sae import (
 __all__ = [
     "BatchTopKSAEConfig",
     "BatchTopKSAEModel",
+    "BlockTopKSAEConfig",
+    "BlockTopKSAEModel",
     "GatedSAEConfig",
     "GatedSAEModel",
     "JumpReLUSAEConfig",

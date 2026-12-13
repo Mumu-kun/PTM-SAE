@@ -29,6 +29,8 @@ from ptm_sae.extraction.progress import PipelineProgressManager
 from ptm_sae.models import (
     BatchTopKSAEConfig,
     BatchTopKSAEModel,
+    BlockTopKSAEConfig,
+    BlockTopKSAEModel,
     GatedSAEConfig,
     GatedSAEModel,
     JumpReLUSAEConfig,
@@ -50,11 +52,14 @@ from ptm_sae.training.residue_dominance import (
     run_residue_dominance_check,
 )
 
-SAEModel = TopKSAEModel | JumpReLUSAEModel | BatchTopKSAEModel | GatedSAEModel | StratifiedTopKSAEModel
+SAEModel = TopKSAEModel | JumpReLUSAEModel | BatchTopKSAEModel | GatedSAEModel | StratifiedTopKSAEModel | BlockTopKSAEModel
 
 # Architectures whose forward() accepts dead_latent_mask (AuxK support) — everything else
 # (JumpReLU, Gated) doesn't take that keyword at all.
 _AUXK_ARCHITECTURES = ("topk", "batchtopk")
+
+# Architectures built on visibility of latents: no AuxK and no sparsity term, and forward() takes residue codes.
+_RESIDUE_ARCHITECTURES = ("stratified_topk", "block_topk")
 
 MODEL_CLASS_BY_TYPE = {
     "topk": TopKSAEModel,
@@ -62,6 +67,7 @@ MODEL_CLASS_BY_TYPE = {
     "gated": GatedSAEModel,
     "jumprelu": JumpReLUSAEModel,
     "stratified_topk": StratifiedTopKSAEModel,
+    "block_topk": BlockTopKSAEModel,
 }
 
 
@@ -97,6 +103,19 @@ def _build_model(config: SAETrainingConfig) -> SAEModel:
                 d_in=config.d_in,
                 head_widths=config.head_widths,
                 residue_head=config.residue_head_table(),
+                head_names=config.head_residues,
+                k=config.k,
+            )
+        )
+
+    if config.sae_type == "block_topk":
+        return BlockTopKSAEModel(
+            BlockTopKSAEConfig(
+                d_in=config.d_in,
+                block_widths=config.block_widths,
+                block_mode=config.block_mode,
+                router_chosen=config.router_chosen or 1,
+                residue_head=config.residue_head_table() if config.routes_by_residue else None,
                 head_names=config.head_residues,
                 k=config.k,
             )
@@ -177,8 +196,8 @@ def _forward(
 ) -> SAEOutput:
     """Dispatches to the right forward() signature — only TopK/BatchTopK accept
     dead_latent_mask at all (passing it to JumpReLU/Gated would raise a TypeError), and only the
-    stratified SAE takes residue codes."""
-    if config.sae_type == "stratified_topk":
+    stratified and block SAEs take residue codes (None for a router with no residue knowledge)."""
+    if config.sae_type in _RESIDUE_ARCHITECTURES:
         return model(batch, residue_codes)
     if config.sae_type in _AUXK_ARCHITECTURES:
         return model(batch, dead_latent_mask=dead_latent_mask)
@@ -188,8 +207,8 @@ def _forward(
 def _total_loss(
     config: SAETrainingConfig, model: SAEModel, out: SAEOutput, step: int
 ) -> torch.Tensor:
-    if config.sae_type == "stratified_topk":
-        return out.mse_loss  # no AuxK, no sparsity term: k is enforced inside each head
+    if config.sae_type in _RESIDUE_ARCHITECTURES:
+        return out.mse_loss  # no AuxK, no sparsity term: k is enforced inside the visible latents
 
     if config.sae_type in _AUXK_ARCHITECTURES:
         loss = out.mse_loss
@@ -423,7 +442,7 @@ def run_sae_training(
     pm = progress_manager or PipelineProgressManager()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     autocast_dtype = torch.bfloat16 if config.dtype == "bf16" else None
-    routed = config.sae_type == "stratified_topk"  # batches then carry each token's residue code
+    routed = config.routes_by_residue  # batches then carry each token's residue code
     # Shared-GPU etiquette: past its fraction this process raises OOM itself instead of squeezing out
     # the other users. Cooperative: it caps our allocator, it reserves nothing. torch wants an indexed
     # device here, and `torch.device("cuda")` has none.
