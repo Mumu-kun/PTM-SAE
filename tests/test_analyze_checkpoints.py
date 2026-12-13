@@ -52,8 +52,55 @@ def test_seed_match_fraction_is_one_for_identical_dictionaries_and_low_for_rando
     same = analyze.seed_match_fraction(decoder, decoder.clone())
     different = analyze.seed_match_fraction(decoder, torch.randn(200, 64))
 
-    assert same == {"matched_070": 1.0, "matched_090": 1.0, "mutual_best": 1.0}
-    assert different["matched_090"] == 0.0 and different["matched_070"] < 0.1
+    assert same["matched_070"] == same["matched_090"] == same["mutual_070"] == 1.0 and same["latents_compared"] == 200
+    assert different["matched_090"] == 0.0 and different["matched_070"] < 0.1 and different["mutual_070"] == 0.0
+
+
+def test_seed_match_fraction_compares_only_alive_latents_and_counts_crowding_as_unmutual(analyze):
+    torch.manual_seed(0)
+    decoder = torch.randn(10, 64)
+    other = decoder.clone()
+    other[9] = torch.randn(64)  # latent 9 has no counterpart ...
+    alive = torch.ones(10, dtype=torch.bool)
+    alive[9] = False  # ... but it is dead, so it must not count against the match rate
+
+    result = analyze.seed_match_fraction(decoder, other, alive, alive)
+
+    assert result["latents_compared"] == 9 and result["matched_070"] == 1.0
+
+    crowded = torch.cat([decoder, decoder[:1] * 1.01])  # a second copy of latent 0 in B: A's latent 0 still matches, B's best is shared
+    split = analyze.seed_match_fraction(crowded, decoder)
+
+    assert split["matched_070"] == 1.0 and split["mutual_070"] < 1.0
+
+
+def test_activation_recurrence_finds_a_permuted_copy_and_not_an_unrelated_model(analyze):
+    import copy
+
+    from ptm_sae.models import TopKSAEConfig, TopKSAEModel
+    torch.manual_seed(0)
+    x, codes = torch.randn(600, 16), torch.zeros(600, dtype=torch.long)
+    model = TopKSAEModel(TopKSAEConfig(d_in=16, d_hidden=32, k=4)).eval()
+    permuted = copy.deepcopy(model)
+    order = torch.randperm(32)  # permuted latent j is the original latent order[j]
+    with torch.no_grad():
+        permuted.W_enc.copy_(model.W_enc[:, order])
+        permuted.b_enc.copy_(model.b_enc[order])
+        permuted.W_dec.copy_(model.W_dec[order])
+    unrelated = TopKSAEModel(TopKSAEConfig(d_in=16, d_hidden=32, k=4)).eval()
+    where_in_permuted = int((order == 3).nonzero())
+    ptm_a, ptm_b = {"K/ubiquitination": {"best_latent": 3}}, {"K/ubiquitination": {"best_latent": where_in_permuted}}
+
+    corr, corr_null, rate_a, _ = analyze.latent_correlations(model, permuted, x, codes, torch.device("cpu"))
+    same = analyze.recurrence_metrics(corr, corr_null, rate_a, ptm_a, ptm_b)
+    corr, corr_null, rate_a, _ = analyze.latent_correlations(model, unrelated, x, codes, torch.device("cpu"))
+    different = analyze.recurrence_metrics(corr, corr_null, rate_a, ptm_a, ptm_b)
+
+    assert same["matched_corr_090"] == 1.0 and same["mutual_corr_070"] == 1.0 and same["null_matched_corr_070"] < 0.2
+    assert same["ptm_best_latents"]["K/ubiquitination"]["corr_with_partner_best_latent"] == pytest.approx(1.0, abs=1e-3)
+    assert same["ptm_best_latents"]["K/ubiquitination"]["best_partner_is_best_latent"]
+    assert different["matched_corr_070"] < 0.2
+    assert sum(row["latents"] for row in same["by_firing_rate"].values()) == same["latents_compared"]
 
 
 def test_forward_passes_residue_codes_only_to_models_that_route_by_residue(analyze):

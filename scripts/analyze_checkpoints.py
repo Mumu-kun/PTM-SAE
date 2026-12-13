@@ -16,7 +16,10 @@ For every run folder under --runs-dir that holds `latest/` (a `save_pretrained` 
                         EXPLORATORY: no permutation null, no ambiguity masks, every unlabelled residue of the stratum is a
                         negative; the permutation-null pipeline of Member 2 is the real test
     seed stability      with --seed-group a,b,c: how many latents of one run have a decoder direction matched (cosine >= 0.7 /
-                        0.9) in another run that differs only by seed, against two random dictionaries
+                        0.9) in another run that differs only by seed, over the latents that fired, against two random
+                        dictionaries. With --activation-match also by behaviour: the correlation of every latent's activation
+                        with every latent of the other run on the same tokens (counts split features; shuffled-token null;
+                        split by firing rate; where each PTM type's best latent lands in the other run)
 
 With --random-baseline every run is also scored as an untrained model of the same architecture (`<run>__random`), through the
 identical pipeline: the difference between a run and its untrained twin is what training added. With --flat-pool the data comes
@@ -106,13 +109,86 @@ def firing_collapse(fires: torch.Tensor, background: torch.Tensor, min_firing: i
     }
 
 
-def seed_match_fraction(decoder_a: torch.Tensor, decoder_b: torch.Tensor) -> dict[str, float]:
-    """Share of `decoder_a`'s directions whose best cosine to a `decoder_b` direction reaches 0.7 / 0.9, and the share that
-    are mutual best matches."""
+def seed_match_fraction(decoder_a: torch.Tensor, decoder_b: torch.Tensor, alive_a: torch.Tensor | None = None, alive_b: torch.Tensor | None = None) -> dict[str, float]:
+    """Share of `decoder_a`'s directions whose best cosine to a `decoder_b` direction reaches 0.7 / 0.9, the share at 0.7
+    whose partner also picks it as its own best match (a gap below `matched_070` means several latents of A crowd onto one
+    of B, as in feature splitting), and the median best cosine. With the alive masks only latents that fired on the
+    validation tokens are compared: a dead latent keeps an arbitrary decoder direction and can only lower the rate.
+    `mutual_070` replaces the unthresholded mutual-best share, which random dictionaries score at 51% (trained ones 24 to
+    36%): in 1,280 dimensions random vectors pair up mutually about half the time, so it carries no signal."""
+    if alive_a is not None and alive_b is not None:
+        decoder_a, decoder_b = decoder_a[alive_a], decoder_b[alive_b]
     cosine = torch.nn.functional.normalize(decoder_a, dim=-1) @ torch.nn.functional.normalize(decoder_b, dim=-1).T
     best, partner = cosine.max(dim=1)
     mutual = cosine.argmax(dim=0)[partner] == torch.arange(len(decoder_a))
-    return {"matched_070": (best >= 0.7).float().mean().item(), "matched_090": (best >= 0.9).float().mean().item(), "mutual_best": mutual.float().mean().item()}
+    return {
+        "latents_compared": len(decoder_a),
+        "matched_070": (best >= 0.7).float().mean().item(),
+        "matched_090": (best >= 0.9).float().mean().item(),
+        "mutual_070": (mutual & (best >= 0.7)).float().mean().item(),
+        "median_best_cosine": best.median().item(),
+    }
+
+
+def latent_correlations(model_a, model_b, x: torch.Tensor, codes: torch.Tensor, device: torch.device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Pearson correlation between the activation of every latent of `model_a` and of `model_b` over the tokens of `x`
+    (d_a, d_b), the same with B's tokens shuffled within each chunk (the chance level: a latent that fires on a whole protein can
+    still correlate by chance inside a chunk, so this null is on the high side), and the share of tokens each latent of A and of B
+    fires on.
+    A latent that never fires has zero correlation with everything. Both models see the same tokens, so two latents that carry
+    the same feature agree on them whatever their indices or decoder directions."""
+    d_a, d_b = model_a.W_dec.shape[0], model_b.W_dec.shape[0]
+    cross, cross_null = torch.zeros(d_a, d_b, device=device), torch.zeros(d_a, d_b, device=device)
+    sum_a, sq_a, fires_a = (torch.zeros(d_a, device=device) for _ in range(3))
+    sum_b, sq_b, fires_b = (torch.zeros(d_b, device=device) for _ in range(3))
+    with torch.no_grad():
+        for start in range(0, len(x), CHUNK):
+            batch, chunk_codes = x[start : start + CHUNK].float().to(device), codes[start : start + CHUNK].to(device)
+            a, b = forward(model_a, batch, chunk_codes).latents, forward(model_b, batch, chunk_codes).latents
+            cross += a.T @ b
+            cross_null += a.T @ b[torch.randperm(len(b), device=device)]
+            sum_a, sq_a, fires_a = sum_a + a.sum(0), sq_a + a.pow(2).sum(0), fires_a + (a > 0).sum(0)
+            sum_b, sq_b, fires_b = sum_b + b.sum(0), sq_b + b.pow(2).sum(0), fires_b + (b > 0).sum(0)
+    n = len(x)
+    mean_a, mean_b = sum_a / n, sum_b / n
+    scale = ((sq_a / n - mean_a**2).clamp_min(0).sqrt()[:, None] * (sq_b / n - mean_b**2).clamp_min(0).sqrt()[None, :]).clamp_min(1e-8)
+    return (cross / n - mean_a[:, None] * mean_b[None, :]) / scale, (cross_null / n - mean_a[:, None] * mean_b[None, :]) / scale, fires_a / n, fires_b / n
+
+
+def recurrence_metrics(corr: torch.Tensor, corr_null: torch.Tensor, firing_rate: torch.Tensor, ptm_a: dict, ptm_b: dict) -> dict:
+    """How many of A's latents have an activation-correlated counterpart in B (rows of `corr` are A's latents). Over the latents
+    that fired at all: the share whose best correlation reaches 0.5 / 0.7 / 0.9, the same for the shuffled null, the share at 0.7
+    that is mutual, and the share split by how often the latent fires (rare latents are the hard case). Several latents of A may
+    share one partner, so a split feature still counts here, unlike under a one-to-one match. For each PTM type both runs scored,
+    where A's best latent lands in B: its correlation with B's best latent for the same type, its own best correlation, and
+    whether that best partner is B's best latent."""
+    firing_rate = firing_rate.to(corr.device)
+    alive_a, alive_b = firing_rate > 0, (corr != 0).any(0)
+    alive_corr, alive_null, firing_rate = corr[alive_a][:, alive_b], corr_null[alive_a][:, alive_b], firing_rate[alive_a]
+    best, partner = alive_corr.max(1)
+    null_best = alive_null.max(1).values
+    mutual = alive_corr.argmax(0)[partner] == torch.arange(len(best), device=corr.device)
+    edges = (0.0, 1e-3, 1e-2, 1e-1, 1.01)
+    by_rate = {}
+    for low, high in itertools.pairwise(edges):
+        in_bin = (firing_rate >= low) & (firing_rate < high)
+        if in_bin.any():
+            by_rate[f"{low:g} to {min(high, 1):g}"] = {"latents": int(in_bin.sum()), **{f"matched_corr_{int(t * 100):03d}": (best[in_bin] >= t).float().mean().item() for t in (0.5, 0.7)}}
+    ptm = {}
+    for key, row in ptm_a.items():
+        if key in ptm_b and "best_latent" in row and "best_latent" in ptm_b[key]:
+            a_star, b_star = row["best_latent"], ptm_b[key]["best_latent"]
+            ptm[key] = {"corr_with_partner_best_latent": corr[a_star, b_star].item(), "best_corr": corr[a_star].max().item(), "best_partner_is_best_latent": bool(corr[a_star].argmax() == b_star)}
+    return {
+        "latents_compared": len(best),
+        **{f"matched_corr_{int(t * 100):03d}": (best >= t).float().mean().item() for t in (0.5, 0.7, 0.9)},
+        **{f"null_matched_corr_{int(t * 100):03d}": (null_best >= t).float().mean().item() for t in (0.5, 0.7, 0.9)},
+        "mutual_corr_070": (mutual & (best >= 0.7)).float().mean().item(),
+        "median_best_corr": best.median().item(),
+        "median_null_best_corr": null_best.median().item(),
+        "by_firing_rate": by_rate,
+        "ptm_best_latents": ptm,
+    }
 
 
 def load_validation(cache_dir: Path, corpus_dir: Path, protein_fraction: float, flat_pool: bool):
@@ -166,6 +242,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--runs-dir", type=Path, required=True, help="folder with one subfolder per run, each holding latest/")
     parser.add_argument("--seed-group", action="append", default=[], metavar="A,B,C", help="runs that differ only by seed (repeatable)")
+    parser.add_argument("--activation-match", action="store_true", help="with --seed-group: also match latents by activation correlation over the validation tokens, which counts split features and separates frequent from rare latents (needs the models run on the same tokens; use a GPU)")
+    parser.add_argument("--seed-tokens", type=int, default=200_000, help="tokens used for the activation matching (a fixed random subset; 0 = all)")
     parser.add_argument("--cache-dir", type=Path, default=None, help="default: <data root>/cache/activations/esm2_650m_l24")
     parser.add_argument("--corpus-dir", type=Path, default=None, help="default: <data root>/data/processed")
     parser.add_argument("--flat-pool", action="store_true", help="read the rebuilt layout (flat activation pool, corpus_v2) instead of the older per-partition folders")
@@ -302,14 +380,14 @@ def main() -> None:
                 ap, f1 = ap_and_best_f1(matrix, flags)
                 base_rate = flags.float().mean().item()
                 ptm[f"{key[0]}/{key[1]}"] = {
-                    "positives": int(flags.sum()), "base_rate": base_rate,
+                    "positives": int(flags.sum()), "base_rate": base_rate, "best_latent": int(ap.argmax()),
                     "best_latent_ap": ap.max().item(), "best_latent_ap_lift": ap.max().item() / base_rate, "best_latent_f1": f1.max().item(),
                     "n_latents_ap_over_2x_base": int((ap > 2 * base_rate).sum()), "best_raw_dimension_ap": raw_ap[key],
                 }
             del matrix
         del model
         gc.collect()
-        report["runs"][name] = {"width": d_hidden, "mean_active_latents": fires["all"].sum().item() / n, "alive_fraction": alive.float().mean().item(), "explained_variance": explained_variance, "firing_collapse": firing, "firing_collapse_without_largest_cluster": firing_without_giant, "decoder_alignment": alignment, "ptm_selectivity": ptm}
+        report["runs"][name] = {"width": d_hidden, "mean_active_latents": fires["all"].sum().item() / n, "alive_fraction": alive.float().mean().item(), "alive_mask": "".join("1" if flag else "0" for flag in alive.tolist()), "explained_variance": explained_variance, "firing_collapse": firing, "firing_collapse_without_largest_cluster": firing_without_giant, "decoder_alignment": alignment, "ptm_selectivity": ptm}
         print("explained variance:", json.dumps(explained_variance))
         print("firing collapse:", json.dumps(firing))
         print("firing collapse without the largest cluster:", json.dumps(firing_without_giant))
@@ -323,16 +401,39 @@ def main() -> None:
         config = json.loads((args.runs_dir / name / "latest" / "config.json").read_text(encoding="utf-8"))
         return MODEL_BY_TYPE[config["model_type"]].from_pretrained(args.runs_dir / name / "latest").W_dec.detach().float().cpu()
 
+    # Alive masks come from the per-run scoring above; a report written before they were stored lacks them, and that pair is
+    # then compared over all latents (`latents_compared` in the result says which).
+    def alive_of(name: str) -> torch.Tensor | None:
+        mask = report["runs"].get(name, {}).get("alive_mask")
+        return torch.tensor([flag == "1" for flag in mask]) if mask else None
+
     report["seed_stability"] = {}
     for group in args.seed_group:
         names = group.split(",")
         group_decoders = {name: decoder_of(name) for name in names}
         for a, b in itertools.permutations(names, 2):
-            report["seed_stability"][f"{a} -> {b}"] = seed_match_fraction(group_decoders[a], group_decoders[b])
+            report["seed_stability"][f"{a} -> {b}"] = seed_match_fraction(group_decoders[a], group_decoders[b], alive_of(a), alive_of(b))
         width, d_in = group_decoders[names[0]].shape
         report["seed_stability_random_reference"] = seed_match_fraction(torch.randn(width, d_in), torch.randn(width, d_in))
     for pair, result in report["seed_stability"].items():
         print(f"seed stability {pair}: {json.dumps(result)}")
+
+    # activation matching: one pass over shared tokens per unordered pair gives the full correlation matrix, read in both directions
+    report["activation_recurrence"] = {}
+    for group in args.seed_group if args.activation_match else []:
+        names = group.split(",")
+        tokens = torch.randperm(n)[: args.seed_tokens].sort().values if args.seed_tokens else torch.arange(n)
+        sample_x, sample_codes = x[tokens], codes[tokens]
+        group_models = {name: MODEL_BY_TYPE[json.loads((args.runs_dir / name / "latest" / "config.json").read_text(encoding="utf-8"))["model_type"]].from_pretrained(args.runs_dir / name / "latest").to(device).eval() for name in names}
+        for a, b in itertools.combinations(names, 2):
+            corr, corr_null, rate_a, rate_b = latent_correlations(group_models[a], group_models[b], sample_x, sample_codes, device)
+            ptm_a, ptm_b = (report["runs"].get(name, {}).get("ptm_selectivity", {}) for name in (a, b))
+            report["activation_recurrence"][f"{a} -> {b}"] = recurrence_metrics(corr, corr_null, rate_a, ptm_a, ptm_b)
+            report["activation_recurrence"][f"{b} -> {a}"] = recurrence_metrics(corr.T, corr_null.T, rate_b, ptm_b, ptm_a)
+            del corr, corr_null
+        del group_models
+    for pair, result in report["activation_recurrence"].items():
+        print(f"activation recurrence {pair}: {json.dumps({k: v for k, v in result.items() if k != 'ptm_best_latents'})}")
 
     args.out.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"\nwrote {args.out}")
