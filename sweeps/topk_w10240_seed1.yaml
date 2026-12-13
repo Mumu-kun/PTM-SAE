@@ -1,0 +1,23 @@
+# Second seed at the new base width (decision D25: width 10,240 is the base from here on), on the rebuilt data and with the partner's
+# exclusion rule, same settings as the seed-0 runs in sweeps/topk_baseline_long.yaml (long_w10240_k64 / long_w10240_k256:
+# EV 70.1 / 80.0, collapse 13.4 / 16.7, never-fired 0%). Run on Kaggle because the lab box was down; the notebook then scores the
+# two checkpoints and an untrained twin of each with scripts/analyze_checkpoints.py (S2: trained against random SAE, per PTM type).
+#
+# Hypotheses, fixed before any result (EV and collapse on the unfiltered discovery_val, collapse = residue_dominance/collapse_rate_alive):
+#   H-E1  the base width is seed-stable        val EV within 0.5 points of the seed-0 run at the same k, and collapse within 1.0 point;
+#                                              refuted otherwise (width 4,096 seeds agreed within 0.2 EV points and 0.7 collapse points)
+#   H-E2  training adds PTM information        in both runs, the best single latent of the trained SAE has a higher average precision than
+#                                              the best latent of its untrained twin for more than half of the PTM types scored; refuted
+#                                              otherwise (then a single latent's PTM signal mostly comes from ESM-2's own geometry)
+# H-E2 is a direction test; the size of the gap, and the comparison with the linear-probe ceiling, are reported as measured.
+#
+# Kaggle: PTM_SAE_SWEEP_SPEC=sweeps/topk_w10240_seed1.yaml PTM_SAE_ANALYSIS=1 PTM_SAE_BENCHMARK=0 (see scripts/kaggle_run.py push).
+
+base_config: configs/train_topk_baseline.yaml
+group: topk_w10240_seed1
+tags: [ablation-phase2, baseline-long, base-width]
+max_parallel: 2
+
+runs:
+  - {name: s1_w10240_k64,  set: &long {d_hidden: 10240, k: 64, seed: 1, learning_rate: 0.0004, total_steps: 24000, eval_interval_steps: 1000, enable_collapse_check: true, enable_residue_dominance_check: true, collapse_check_interval_steps: 4000, train_eval_tokens: 100000, train_exclusions: [partner_related]}}
+  - {name: s1_w10240_k256, set: {<<: *long, k: 256}}
