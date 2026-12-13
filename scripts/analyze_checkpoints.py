@@ -18,6 +18,10 @@ For every run folder under --runs-dir that holds `latest/` (a `save_pretrained` 
     seed stability      with --seed-group a,b,c: how many latents of one run have a decoder direction matched (cosine >= 0.7 /
                         0.9) in another run that differs only by seed, against two random dictionaries
 
+With --random-baseline every run is also scored as an untrained model of the same architecture (`<run>__random`), through the
+identical pipeline: the difference between a run and its untrained twin is what training added. With --flat-pool the data comes
+from the rebuilt layout (flat activation pool, corpus_v2).
+
 Needs the activation shards and corpus tables of the public Hub datasets (no token). Runs on CPU or GPU:
 
     uv run python scripts/analyze_checkpoints.py --runs-dir runs/kaggle_canary/sweeps/topk_canary_read \
@@ -50,6 +54,7 @@ from ptm_sae.training.residue_dominance import (
 )
 from ptm_sae.training.train import MODEL_CLASS_BY_TYPE
 
+FLAT_POOL_SUBPATH = "activations/esm2_t33_650M_UR50D/layer_24_flat_v2"
 STRATA = ("K", "ST", "N", "Y", "R")
 SHARE_THRESHOLDS = (0.5, 0.7, 0.9)
 CHUNK = 8192
@@ -103,15 +108,17 @@ def seed_match_fraction(decoder_a: torch.Tensor, decoder_b: torch.Tensor) -> dic
     return {"matched_070": (best >= 0.7).float().mean().item(), "matched_090": (best >= 0.9).float().mean().item(), "mutual_best": mutual.float().mean().item()}
 
 
-def load_validation(cache_dir: Path, corpus_dir: Path, protein_fraction: float):
+def load_validation(cache_dir: Path, corpus_dir: Path, protein_fraction: float, flat_pool: bool):
     """discovery_val tokens (all proteins, or a fixed random `protein_fraction` of them): activations (N, d) float16, amino-acid
     codes (N,), homology cluster per token (N,), the first row of each protein, and the labels. The activation buffer is allocated
-    once, so the peak is the buffer itself (about 2 GB for the whole partition)."""
-    corpus = hydrate_corpus_file("corpus.parquet", corpus_dir, CORPUS_REPO, "corpus")
+    once, so the peak is the buffer itself (about 2 GB for the whole partition). `flat_pool`: the rebuilt layout (one manifest
+    over all discovery proteins, corpus_v2) instead of the older per-partition folders."""
+    corpus_subpath = "corpus_v2" if flat_pool else "corpus"
+    corpus = hydrate_corpus_file("corpus.parquet", corpus_dir, CORPUS_REPO, corpus_subpath)
     rows = pq.read_table(corpus, columns=["uniprot_id", "sequence", "cluster_id"], filters=[("partition", "==", "discovery_val")]).to_pylist()
     sequences = {r["uniprot_id"]: r["sequence"] for r in rows}
     cluster_of = {r["uniprot_id"]: r["cluster_id"] for r in rows}
-    root, remote = partition_root(cache_dir, ACTIVATIONS_SUBPATH, "discovery_val", True)
+    root, remote = partition_root(cache_dir, FLAT_POOL_SUBPATH if flat_pool else ACTIVATIONS_SUBPATH, "discovery_val", not flat_pool)
     reader = SafeTensorsReader(cache_dir=root, remote_repo_id=ACTIVATIONS_REPO, remote_subpath=remote)
     ids = [u for u in sequences if u in reader.entries]
     if protein_fraction < 1:
@@ -130,8 +137,8 @@ def load_validation(cache_dir: Path, corpus_dir: Path, protein_fraction: float):
         starts[uniprot_id] = (offset, length)
         offset += length
     reader.close()
-    labels = pq.read_table(hydrate_corpus_file("labels_stratified.parquet", corpus_dir, CORPUS_REPO, "corpus"), columns=["uniprot_id", "position", "type_pooled", "stratum"], filters=[("partition", "==", "discovery_val")]).to_pandas()
-    return x, torch.cat(codes), torch.cat(clusters), starts, labels
+    labels = pq.read_table(hydrate_corpus_file("labels_stratified.parquet", corpus_dir, CORPUS_REPO, corpus_subpath), columns=["uniprot_id", "position", "type_pooled", "stratum"]).to_pandas()
+    return x, torch.cat(codes), torch.cat(clusters), starts, labels[labels.uniprot_id.isin(sequences)]
 
 
 def total_variance(x: torch.Tensor, mask: torch.Tensor) -> float:
@@ -154,6 +161,8 @@ def main() -> None:
     parser.add_argument("--seed-group", action="append", default=[], metavar="A,B,C", help="runs that differ only by seed (repeatable)")
     parser.add_argument("--cache-dir", type=Path, default=None, help="default: <data root>/cache/activations/esm2_650m_l24")
     parser.add_argument("--corpus-dir", type=Path, default=None, help="default: <data root>/data/processed")
+    parser.add_argument("--flat-pool", action="store_true", help="read the rebuilt layout (flat activation pool, corpus_v2) instead of the older per-partition folders")
+    parser.add_argument("--random-baseline", action="store_true", help="also score an untrained model of each run's architecture (random weights, b_dec seeded from the data as training does), reported as <run>__random")
     parser.add_argument("--out", type=Path, default=Path("runs/diagnosis/checkpoint_analysis.json"))
     parser.add_argument("--protein-fraction", type=float, default=1.0, help="score a fixed random share of the validation proteins (a PC with little memory: 0.5)")
     parser.add_argument("--min-firing", type=int, default=50, help="a latent is scored for collapse only if it fires at least this often")
@@ -168,7 +177,7 @@ def main() -> None:
     torch.manual_seed(0)
 
     print("loading discovery_val...", flush=True)
-    x, codes, clusters, starts, labels = load_validation(cache_dir, corpus_dir, args.protein_fraction)
+    x, codes, clusters, starts, labels = load_validation(cache_dir, corpus_dir, args.protein_fraction, args.flat_pool)
     n = len(x)
     giant = clusters.bincount().argmax().item()
     keep = clusters != giant  # tokens outside the largest homology cluster
@@ -215,13 +224,20 @@ def main() -> None:
         if previous.get("protein_fraction") == args.protein_fraction:
             report["runs"] = previous["runs"]
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    for run_dir in sorted(p for p in args.runs_dir.iterdir() if (p / "latest" / "config.json").is_file()):
-        name = run_dir.name
+    run_dirs = sorted(p for p in args.runs_dir.iterdir() if (p / "latest" / "config.json").is_file())
+    jobs = [(p.name, p, False) for p in run_dirs] + [(f"{p.name}__random", p, True) for p in run_dirs if args.random_baseline]
+    for name, run_dir, untrained in jobs:
         if name in report["runs"]:
             print(f"{name}: already in {args.out}, skipped", flush=True)
             continue
         config = json.loads((run_dir / "latest" / "config.json").read_text(encoding="utf-8"))
-        model = MODEL_BY_TYPE[config["model_type"]].from_pretrained(run_dir / "latest").to(device).eval()
+        model_class = MODEL_BY_TYPE[config["model_type"]]
+        if untrained:
+            model = model_class(model_class.config_class.from_pretrained(run_dir / "latest"))
+            model.initialize_bias_from_data(x[torch.randperm(n)[:20_000]].float())
+        else:
+            model = model_class.from_pretrained(run_dir / "latest")
+        model = model.to(device).eval()
         d_hidden = model.W_dec.shape[0]
         print(f"\n{name}: width {d_hidden}", flush=True)
 
