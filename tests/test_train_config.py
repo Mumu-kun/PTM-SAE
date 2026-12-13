@@ -77,3 +77,38 @@ def test_train_exclusions_default_to_none_and_accept_only_known_rules():
     ]
     with pytest.raises(ValueError):
         _config(train_exclusions=["unknown_rule"])
+
+
+def _stratified(**overrides):
+    base = dict(sae_type="stratified_topk", d_hidden=16, k=2, total_steps=10, head_residues=["K", "ST", "other"], head_widths=[6, 6, 4])
+    return SAETrainingConfig(**(base | overrides))
+
+
+def test_stratified_config_maps_every_residue_to_a_head():
+    table = _stratified().residue_head_table()
+    amino_acids = "ACDEFGHIKLMNPQRSTVWY"
+    assert len(table) == 21
+    assert table[amino_acids.index("K")] == 0 and table[amino_acids.index("S")] == 1 and table[amino_acids.index("T")] == 1
+    assert table[amino_acids.index("A")] == 2 and table[20] == 2  # "other" takes every unlisted residue and the unknown code
+
+
+def test_stratified_config_rejects_inconsistent_heads():
+    with pytest.raises(ValueError, match="head_widths"):
+        _stratified(head_widths=[6, 6, 6])  # sums to 18, d_hidden is 16
+    with pytest.raises(ValueError, match="same length"):
+        _stratified(head_widths=[8, 8])
+    with pytest.raises(ValueError, match="exactly one 'other'"):
+        _stratified(head_residues=["K", "ST", "N"])
+    with pytest.raises(ValueError, match="listed twice"):
+        _stratified(head_residues=["K", "KS", "other"])
+    with pytest.raises(ValueError, match="amino acid"):
+        _stratified(head_residues=["K", "S!", "other"])
+    with pytest.raises(ValueError, match="head_residues and head_widths"):
+        SAETrainingConfig(sae_type="stratified_topk", d_hidden=16, k=2, total_steps=10)
+
+
+def test_stratified_config_rejects_the_canaries_that_need_per_token_residue_codes():
+    with pytest.raises(ValueError, match="canaries"):
+        _stratified(enable_collapse_check=True)
+    with pytest.raises(ValueError, match="canaries"):
+        _stratified(enable_residue_dominance_check=True)

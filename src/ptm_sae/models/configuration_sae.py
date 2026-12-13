@@ -90,6 +90,33 @@ class BatchTopKSAEConfig(TopKSAEConfig):
         )
 
 
+class StratifiedTopKSAEConfig(TopKSAEConfig):
+    """Configuration for the stratified TopK SAE: one TopK dictionary per residue head, a token routed to its own
+    head by its amino acid (hard routing, no learned router).
+
+    `head_widths` sets each head's number of latents, `d_hidden` is their sum. `residue_head` maps a residue code
+    (0..20, the vocabulary of `ptm_sae.training.residue_dominance`) to a head index; `head_names` only labels the
+    heads for reports. `k` is the number of active latents per token inside its head, so L0 equals k by construction.
+    """
+
+    model_type = "ptm-sae-stratified-topk"
+
+    def __init__(
+        self,
+        d_in: int = 1280,
+        head_widths: list[int] | tuple[int, ...] = (4096,),
+        residue_head: list[int] | None = None,
+        head_names: list[str] | None = None,
+        d_hidden: int | None = None,  # derived; accepted only because a saved config carries it
+        k: int = 32,
+        **kwargs,
+    ):
+        self.head_widths = [int(width) for width in head_widths]
+        self.residue_head = list(residue_head) if residue_head is not None else [0] * 21
+        self.head_names = list(head_names) if head_names is not None else [f"head{i}" for i in range(len(self.head_widths))]
+        super().__init__(d_in=d_in, d_hidden=sum(self.head_widths), k=k, **kwargs)
+
+
 class GatedSAEConfig(SAEConfig):
     """Configuration for Gated SAE: a hard gate (which latents fire) trained separately from
     a magnitude path (how strong), avoiding L1 shrinkage without needing a straight-through

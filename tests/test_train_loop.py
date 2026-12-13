@@ -815,3 +815,58 @@ def test_train_sample_eval_logs_train_split_metrics_beside_validation(tmp_path):
     rows = [json.loads(line) for line in (checkpoint_dir / "metrics.jsonl").read_text().splitlines()]
     evals = [row for row in rows if "val/mse" in row]
     assert evals and all({"train_sample/mse", "train_sample/explained_variance", "train_sample/cosine_sim_mean"} <= row.keys() for row in evals)
+
+
+def _write_mixed_residue_sequences(corpus_dir: Path) -> None:
+    """The shared fixture's training proteins are all alanine, so no residue head but "other" would see a token."""
+    rows = pq.read_table(corpus_dir / "corpus.parquet").to_pylist()
+    mixed = {"proteinA": "KSNYRAKSTNYRAKSNYRAK"[:20], "proteinB": "SNYRAKSTNYRAKST"[:15]}
+    for row in rows:
+        row["sequence"] = mixed.get(row["uniprot_id"], row["sequence"])
+    pq.write_table(pa.Table.from_pylist(rows), corpus_dir / "corpus.parquet")
+
+
+def test_stratified_training_loop_routes_tokens_to_heads_and_checkpoints(tmp_path):
+    """The stratified SAE trains end to end: batches carry residue codes, every head gets gradients, the checkpoint
+    reloads as the stratified model, and each token fires only inside its own head."""
+    from ptm_sae.models.modeling_sae import StratifiedTopKSAEModel
+
+    cache_dir, corpus_dir = _write_fixture(tmp_path)
+    _write_mixed_residue_sequences(corpus_dir)
+    checkpoint_dir = tmp_path / "checkpoints"
+    config = SAETrainingConfig(
+        sae_type="stratified_topk",
+        d_in=HIDDEN_DIM,
+        d_hidden=16,
+        k=2,
+        head_residues=["K", "ST", "N", "Y", "R", "other"],
+        head_widths=[3, 3, 3, 3, 2, 2],
+        total_steps=6,
+        batch_size=8,
+        eval_interval_steps=3,
+        train_eval_tokens=16,
+        checkpoint_dir=str(checkpoint_dir),
+        cache_dir=str(cache_dir),
+        partition_folders=False,
+        remote_repo_id=None,
+        remote_corpus_repo_id=None,
+        remote_subpath=None,
+        corpus_dir=str(corpus_dir),
+        dead_latent_window_tokens=1000,
+    )
+
+    result = run_sae_training(config)
+
+    assert result["final_step"] == 6 and result["best_val_mse"] < float("inf")
+    model = StratifiedTopKSAEModel.from_pretrained(checkpoint_dir / "latest").eval()
+    assert model.config.head_widths == [3, 3, 3, 3, 2, 2] and model.config.activation_scale != 1.0
+    assert (model.b_dec.abs().sum(dim=-1) > 0).all()  # every head's bias was seeded from its own tokens
+    x = torch.randn(12, HIDDEN_DIM)
+    codes = torch.tensor([8, 8, 15, 16, 11, 19, 14, 0, 1, 20, 8, 15])  # K K S T N Y R A C unknown K S
+    latents = model(x, codes).latents
+    starts = [0, 3, 6, 9, 12, 14, 16]
+    heads = model._heads_of(codes).tolist()
+    for row, head in enumerate(heads):
+        outside = torch.ones(16, dtype=torch.bool)
+        outside[starts[head] : starts[head + 1]] = False
+        assert (latents[row, outside] == 0).all()

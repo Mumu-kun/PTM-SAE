@@ -54,3 +54,18 @@ def test_seed_match_fraction_is_one_for_identical_dictionaries_and_low_for_rando
 
     assert same == {"matched_070": 1.0, "matched_090": 1.0, "mutual_best": 1.0}
     assert different["matched_090"] == 0.0 and different["matched_070"] < 0.1
+
+
+def test_forward_passes_residue_codes_only_to_models_that_route_by_residue(analyze):
+    from ptm_sae.models import (
+        StratifiedTopKSAEConfig,
+        StratifiedTopKSAEModel,
+        TopKSAEConfig,
+        TopKSAEModel,
+    )
+    torch.manual_seed(0)
+    x, codes = torch.randn(10, 6), torch.randint(0, 3, (10,))
+    plain = TopKSAEModel(TopKSAEConfig(d_in=6, d_hidden=8, k=2)).eval()
+    assert torch.equal(analyze.forward(plain, x, codes).latents, plain(x).latents)
+    routed = StratifiedTopKSAEModel(StratifiedTopKSAEConfig(d_in=6, head_widths=[4, 4], residue_head=[0, 1] + [0] * 19, k=2)).eval()
+    assert torch.equal(analyze.forward(routed, x, codes).latents, routed(x, codes).latents)

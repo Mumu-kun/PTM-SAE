@@ -13,14 +13,17 @@ import pyarrow.parquet as pq
 import torch
 
 from ptm_sae.extraction.reader import SafeTensorsReader
-from ptm_sae.training.dataset import hydrate_corpus_file, partition_root
-
-# Standard 20 amino acids; anything else (rare/ambiguous codes) falls into one shared "unknown"
-# bucket rather than growing the vocabulary per oddity in the sequence data.
-_AA_VOCAB = "ACDEFGHIKLMNPQRSTVWY"
-_AA_TO_INDEX = {aa: i for i, aa in enumerate(_AA_VOCAB)}
-_UNKNOWN_INDEX = len(_AA_VOCAB)
-NUM_RESIDUE_CLASSES = len(_AA_VOCAB) + 1
+from ptm_sae.training.dataset import (
+    AA_TO_INDEX as _AA_TO_INDEX,
+)
+from ptm_sae.training.dataset import (
+    NUM_RESIDUE_CLASSES,
+    hydrate_corpus_file,
+    partition_root,
+)
+from ptm_sae.training.dataset import (
+    UNKNOWN_INDEX as _UNKNOWN_INDEX,
+)
 
 
 def load_discovery_val_sequences(

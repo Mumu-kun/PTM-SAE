@@ -45,6 +45,7 @@ from diagnose_activations import (
 
 from ptm_sae.corpus.config import CFG
 from ptm_sae.extraction.reader import SafeTensorsReader
+from ptm_sae.models import StratifiedTopKSAEModel
 from ptm_sae.runtime import resolve_data_root
 from ptm_sae.training.dataset import hydrate_corpus_file, partition_root
 from ptm_sae.training.residue_dominance import (
@@ -60,6 +61,11 @@ SHARE_THRESHOLDS = (0.5, 0.7, 0.9)
 CHUNK = 8192
 CHANCE_DRAWS = 20_000
 MODEL_BY_TYPE = {cls.config_class.model_type: cls for cls in MODEL_CLASS_BY_TYPE.values()}
+
+
+def forward(model, batch: torch.Tensor, residue_codes: torch.Tensor):
+    """The model's output on `batch`: a stratified SAE routes each token to its head by residue code, the others ignore it."""
+    return model(batch, residue_codes) if isinstance(model, StratifiedTopKSAEModel) else model(batch)
 
 
 def ap_and_best_f1(scores: torch.Tensor, positive: torch.Tensor, chunk: int = 256) -> tuple[torch.Tensor, torch.Tensor]:
@@ -235,7 +241,11 @@ def main() -> None:
         model_class = MODEL_BY_TYPE[config["model_type"]]
         if untrained:
             model = model_class(model_class.config_class.from_pretrained(run_dir / "latest"))
-            model.initialize_bias_from_data(x[torch.randperm(n)[:20_000]].float())
+            sample = torch.randperm(n)[:20_000]
+            if model_class is StratifiedTopKSAEModel:
+                model.initialize_bias_from_data(x[sample].float(), codes[sample])
+            else:
+                model.initialize_bias_from_data(x[sample].float())
         else:
             model = model_class.from_pretrained(run_dir / "latest")
         model = model.to(device).eval()
@@ -253,7 +263,7 @@ def main() -> None:
         with torch.no_grad():
             for start in range(0, n, CHUNK):
                 batch = x[start : start + CHUNK].float().to(device)
-                out = model(batch)
+                out = forward(model, batch, codes[start : start + CHUNK].to(device))
                 latents = out.latents.cpu()
                 error = (out.reconstruction - batch).double().pow(2).sum(1).cpu()
                 chunk_keep = keep[start : start + CHUNK]
@@ -286,7 +296,7 @@ def main() -> None:
                 continue
             rows_in_stratum = stratum_rows[stratum]
             with torch.no_grad():
-                matrix = torch.cat([model(x[rows_in_stratum[s : s + CHUNK]].float().to(device)).latents.half() for s in range(0, len(rows_in_stratum), CHUNK)])
+                matrix = torch.cat([forward(model, x[rows_in_stratum[s : s + CHUNK]].float().to(device), codes[rows_in_stratum[s : s + CHUNK]].to(device)).latents.half() for s in range(0, len(rows_in_stratum), CHUNK)])
             for key in keys:
                 flags = positive_flags(stratum, positives[key])
                 ap, f1 = ap_and_best_f1(matrix, flags)

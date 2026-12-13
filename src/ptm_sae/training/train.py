@@ -34,6 +34,8 @@ from ptm_sae.models import (
     JumpReLUSAEConfig,
     JumpReLUSAEModel,
     SAEOutput,
+    StratifiedTopKSAEConfig,
+    StratifiedTopKSAEModel,
     TopKSAEConfig,
     TopKSAEModel,
 )
@@ -48,7 +50,7 @@ from ptm_sae.training.residue_dominance import (
     run_residue_dominance_check,
 )
 
-SAEModel = TopKSAEModel | JumpReLUSAEModel | BatchTopKSAEModel | GatedSAEModel
+SAEModel = TopKSAEModel | JumpReLUSAEModel | BatchTopKSAEModel | GatedSAEModel | StratifiedTopKSAEModel
 
 # Architectures whose forward() accepts dead_latent_mask (AuxK support) — everything else
 # (JumpReLU, Gated) doesn't take that keyword at all.
@@ -59,6 +61,7 @@ MODEL_CLASS_BY_TYPE = {
     "batchtopk": BatchTopKSAEModel,
     "gated": GatedSAEModel,
     "jumprelu": JumpReLUSAEModel,
+    "stratified_topk": StratifiedTopKSAEModel,
 }
 
 
@@ -85,6 +88,17 @@ def _build_model(config: SAETrainingConfig) -> SAEModel:
                 k=config.k,
                 threshold_ema_decay=config.threshold_ema_decay,
                 **shared_kwargs,
+            )
+        )
+
+    if config.sae_type == "stratified_topk":
+        return StratifiedTopKSAEModel(
+            StratifiedTopKSAEConfig(
+                d_in=config.d_in,
+                head_widths=config.head_widths,
+                residue_head=config.residue_head_table(),
+                head_names=config.head_residues,
+                k=config.k,
             )
         )
 
@@ -147,11 +161,25 @@ def _log_checkpoint_artifact(wandb_run, checkpoint_dir: Path, sae_type: str, ali
     wandb_run.log_artifact(artifact, aliases=[alias])
 
 
+def _unpack(batch, device: torch.device) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """A loader batch is an activation tensor, or (activations, residue codes) when the architecture routes by residue."""
+    if isinstance(batch, tuple | list):  # a DataLoader turns the dataset's tuple into a list
+        return batch[0].to(device), batch[1].to(device)
+    return batch.to(device), None
+
+
 def _forward(
-    config: SAETrainingConfig, model: SAEModel, batch: torch.Tensor, dead_latent_mask: torch.Tensor
+    config: SAETrainingConfig,
+    model: SAEModel,
+    batch: torch.Tensor,
+    dead_latent_mask: torch.Tensor,
+    residue_codes: torch.Tensor | None = None,
 ) -> SAEOutput:
     """Dispatches to the right forward() signature — only TopK/BatchTopK accept
-    dead_latent_mask at all; passing it to JumpReLU/Gated would raise a TypeError."""
+    dead_latent_mask at all (passing it to JumpReLU/Gated would raise a TypeError), and only the
+    stratified SAE takes residue codes."""
+    if config.sae_type == "stratified_topk":
+        return model(batch, residue_codes)
     if config.sae_type in _AUXK_ARCHITECTURES:
         return model(batch, dead_latent_mask=dead_latent_mask)
     return model(batch)
@@ -160,6 +188,9 @@ def _forward(
 def _total_loss(
     config: SAETrainingConfig, model: SAEModel, out: SAEOutput, step: int
 ) -> torch.Tensor:
+    if config.sae_type == "stratified_topk":
+        return out.mse_loss  # no AuxK, no sparsity term: k is enforced inside each head
+
     if config.sae_type in _AUXK_ARCHITECTURES:
         loss = out.mse_loss
         if out.aux_loss is not None:
@@ -337,8 +368,8 @@ def _evaluate(
     model.eval()
     stats = _StreamingEvalStats(config.d_in, config.d_hidden, config.density_histogram_bins, device)
     for batch in val_loader:
-        batch = batch.to(device)
-        out = model(batch)
+        batch, residue_codes = _unpack(batch, device)
+        out = model(batch) if residue_codes is None else model(batch, residue_codes)
         stats.update(batch, out.reconstruction, out.l0, out.latents)
     model.train()
     metrics, alive_mask = stats.finalize()
@@ -392,6 +423,7 @@ def run_sae_training(
     pm = progress_manager or PipelineProgressManager()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     autocast_dtype = torch.bfloat16 if config.dtype == "bf16" else None
+    routed = config.sae_type == "stratified_topk"  # batches then carry each token's residue code
     # Shared-GPU etiquette: past its fraction this process raises OOM itself instead of squeezing out
     # the other users. Cooperative: it caps our allocator, it reserves nothing. torch wants an indexed
     # device here, and `torch.device("cuda")` has none.
@@ -435,15 +467,17 @@ def run_sae_training(
             partition_folders=config.partition_folders,
             min_coverage=config.min_partition_coverage,
             exclusions=config.train_exclusions,
+            residue_codes=routed,
         )
-        bias_init_sample: list[torch.Tensor] = []
+        bias_init_sample = []
         bias_init_tokens = 0
         for batch in bias_init_loader:
-            bias_init_sample.append(batch)
-            bias_init_tokens += batch.shape[0]
+            bias_init_sample.append(_unpack(batch, device))
+            bias_init_tokens += bias_init_sample[-1][0].shape[0]
             if bias_init_tokens >= 50_000:
                 break
-        bias_init_activations = torch.cat(bias_init_sample).to(device)
+        bias_init_activations = torch.cat([activations for activations, _ in bias_init_sample])
+        bias_init_codes = torch.cat([codes for _, codes in bias_init_sample]) if routed else None
 
         # bandwidth/init_threshold (JumpReLU) and the gate/magnitude thresholds (Gated) are
         # calibrated for E[||x||^2]=1, but real ESM-2 activations are never normalized upstream
@@ -455,7 +489,10 @@ def run_sae_training(
         ).item()
         activation_stats = _activation_stats(bias_init_activations)
 
-        model.initialize_bias_from_data(bias_init_activations)
+        if routed:
+            model.initialize_bias_from_data(bias_init_activations, bias_init_codes)
+        else:
+            model.initialize_bias_from_data(bias_init_activations)
 
     activation_scale = getattr(model.config, "activation_scale", None)
     if activation_stats:
@@ -540,6 +577,7 @@ def run_sae_training(
         partition_folders=config.partition_folders,
             min_coverage=config.min_partition_coverage,
         exclusions=config.train_exclusions,
+        residue_codes=routed,
     )
     _, val_loader = build_partition_dataloader(
         "discovery_val",
@@ -555,6 +593,7 @@ def run_sae_training(
         shuffle=False,
         partition_folders=config.partition_folders,
             min_coverage=config.min_partition_coverage,
+        residue_codes=routed,
     )
 
     # A fixed sample of discovery_train for `train_sample/*`: one shuffled pass (a fixed seed, so every run scores the
@@ -576,6 +615,7 @@ def run_sae_training(
             partition_folders=config.partition_folders,
             min_coverage=config.min_partition_coverage,
             exclusions=config.train_exclusions,
+            residue_codes=routed,
         )
         wanted_batches = max(1, config.train_eval_tokens // config.batch_size)
         stride = max(1, len(sample_dataset) // config.batch_size // wanted_batches)
@@ -635,13 +675,13 @@ def run_sae_training(
             if step >= config.total_steps:
                 break
             compute_start = time.perf_counter()
-            batch = batch.to(device)
+            batch, residue_codes = _unpack(batch, device)
             dead_latent_mask = tokens_since_fired > config.dead_latent_window_tokens
 
             with torch.autocast(
                 device_type=device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None
             ):
-                out = _forward(config, model, batch, dead_latent_mask)
+                out = _forward(config, model, batch, dead_latent_mask, residue_codes)
                 loss = _total_loss(config, model, out, step)
 
             optimizer.zero_grad()

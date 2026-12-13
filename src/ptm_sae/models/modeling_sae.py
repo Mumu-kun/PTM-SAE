@@ -29,6 +29,7 @@ from ptm_sae.models.configuration_sae import (
     GatedSAEConfig,
     JumpReLUSAEConfig,
     SAEConfig,
+    StratifiedTopKSAEConfig,
     TopKSAEConfig,
 )
 
@@ -281,6 +282,74 @@ class BatchTopKSAEModel(TopKSAEModel):
         # (JumpReLU-style fixed cutoff). Before any training step has run, this is 0 — i.e. no
         # sparsity constraint yet, an expected cold-start rather than an error.
         return relu_pre_acts * (relu_pre_acts > self.running_threshold).to(relu_pre_acts.dtype)
+
+
+class StratifiedTopKSAEModel(SAEPreTrainedModel):
+    """Stratified TopK SAE: the residue letter picks a head (its own TopK dictionary) and the token is encoded and
+    decoded by that head only. Inside a head every token is the same kind of residue, so no latent there can be an
+    amino-acid detector.
+
+    One `W_enc` / `W_dec` / `b_enc` holds all heads side by side (head h owns the columns `head_slices[h]`), so the
+    shared decoder utilities and the training loop's per-latent bookkeeping work unchanged; only `b_dec` is per head
+    (n_heads, d_in). `latents` is the full (n, d_hidden) code with zeros outside the token's head. AuxK is not
+    supported: dead latents are tracked and reported only, as for the plain TopK baseline.
+    """
+
+    config_class = StratifiedTopKSAEConfig
+
+    def __init__(self, config: StratifiedTopKSAEConfig):
+        super().__init__(config)
+        if config.auxk_coefficient > 0:
+            raise ValueError("AuxK is not supported by the stratified SAE (auxk_coefficient must be 0)")
+        if not 0 < config.k <= min(config.head_widths):
+            raise ValueError(f"k ({config.k}) must be in (0, smallest head width={min(config.head_widths)}]")
+        self.k = config.k
+
+        self.head_slices = []
+        start = 0
+        for width in config.head_widths:
+            self.head_slices.append((start, start + width))
+            start += width
+        self.b_dec = nn.Parameter(torch.zeros(len(config.head_widths), config.d_in))
+        self.b_enc = nn.Parameter(torch.zeros(config.d_hidden))
+        self.W_enc = nn.Parameter(self.W_dec.t().clone())
+        self.post_init()
+
+    def _heads_of(self, residue_codes: torch.Tensor) -> torch.Tensor:
+        # Looked up from the config on every call, not kept as a buffer: a non-persistent buffer is not restored by from_pretrained.
+        return torch.tensor(self.config.residue_head, dtype=torch.long, device=residue_codes.device)[residue_codes]
+
+    def forward(self, activations: torch.Tensor, residue_codes: torch.Tensor) -> SAEOutput:
+        scale = self.config.activation_scale
+        heads = self._heads_of(residue_codes)
+        latents = torch.zeros(len(activations), self.config.d_hidden, dtype=activations.dtype, device=activations.device)
+        reconstruction = torch.zeros_like(activations)
+        for head, (start, stop) in enumerate(self.head_slices):
+            rows = (heads == head).nonzero(as_tuple=True)[0]
+            if len(rows) == 0:
+                continue
+            pre_acts = torch.relu((activations[rows] * scale - self.b_dec[head]) @ self.W_enc[:, start:stop] + self.b_enc[start:stop])
+            topk_vals, topk_idx = torch.topk(pre_acts, self.k, dim=-1)
+            head_latents = torch.zeros_like(pre_acts).scatter_(-1, topk_idx, topk_vals)
+            latents[rows, start:stop] = head_latents
+            reconstruction[rows] = (head_latents @ self.W_dec[start:stop] + self.b_dec[head]) / scale
+        return SAEOutput(
+            reconstruction=reconstruction,
+            latents=latents,
+            mse_loss=self.reconstruction_loss(activations, reconstruction),
+            l0=latents.gt(0).sum(dim=-1).float().mean(),
+        )
+
+    @torch.no_grad()
+    def initialize_bias_from_data(self, sample_batch: torch.Tensor, residue_codes: torch.Tensor) -> None:
+        """Seeds each head's `b_dec` from the geometric median of the sample's tokens that route to it (scaled as in
+        `forward`). A head with no token in the sample starts from the median of the whole sample."""
+        scaled = sample_batch.to(self.b_dec.device) * self.config.activation_scale
+        heads = self._heads_of(residue_codes.to(self.b_dec.device))
+        overall = _geometric_median(scaled)
+        for head in range(len(self.head_slices)):
+            tokens = scaled[heads == head]
+            self.b_dec[head].copy_(_geometric_median(tokens) if len(tokens) else overall)
 
 
 class _JumpReLUSTE(torch.autograd.Function):

@@ -7,6 +7,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from ptm_sae.runtime import anchor_path, resolve_data_root
+from ptm_sae.training.dataset import AA_TO_INDEX, NUM_RESIDUE_CLASSES
 
 
 class WandbConfig(BaseModel):
@@ -26,7 +27,7 @@ class SAETrainingConfig(BaseModel):
     hyperparameter combination — e.g. TopK k=32 width=4096). One YAML file per run."""
 
     # Architecture
-    sae_type: Literal["topk", "jumprelu", "batchtopk", "gated"] = "topk"
+    sae_type: Literal["topk", "jumprelu", "batchtopk", "gated", "stratified_topk"] = "topk"
     d_in: int = 1280
     d_hidden: int = 4096
     k: int = 32  # TopK / BatchTopK only
@@ -47,6 +48,11 @@ class SAETrainingConfig(BaseModel):
     auxk_coefficient: float | None = None
     k_aux: int | None = None
     threshold_ema_decay: float = 0.99  # BatchTopK only
+    # Stratified TopK only: head h takes the residues spelled in head_residues[h] ("K", "ST", ...; exactly one entry is
+    # "other" and takes every unlisted residue) and owns head_widths[h] latents, which must sum to d_hidden. k is the
+    # number of active latents per token inside its head.
+    head_residues: list[str] | None = None
+    head_widths: list[int] | None = None
 
     # Optimization — no silent defaults for total_steps: corpus-size-dependent, must be set per run.
     total_steps: int
@@ -137,12 +143,39 @@ class SAETrainingConfig(BaseModel):
                 "l1_coefficient must be set explicitly for sae_type='gated' — "
                 "it is the gate's L1 penalty weight and has no safe default."
             )
+        if self.sae_type == "stratified_topk":
+            if self.head_residues is None or self.head_widths is None:
+                raise ValueError("head_residues and head_widths are required for sae_type='stratified_topk'")
+            if len(self.head_residues) != len(self.head_widths):
+                raise ValueError("head_residues and head_widths must have the same length (one entry per head)")
+            if sum(self.head_widths) != self.d_hidden:
+                raise ValueError(f"head_widths must sum to d_hidden: {sum(self.head_widths)} != {self.d_hidden}")
+            if self.enable_collapse_check or self.enable_residue_dominance_check:
+                raise ValueError("the collapse canaries need no per-token residue routing and are not supported for sae_type='stratified_topk' (collapse is excluded by construction)")
+            self.residue_head_table()  # validates the letters
         if not 0 <= self.min_partition_coverage <= 1:
             raise ValueError(f"min_partition_coverage must be in [0, 1], got {self.min_partition_coverage}")
         if self.gpu_memory_fraction is not None and not 0 < self.gpu_memory_fraction <= 1:
             raise ValueError(f"gpu_memory_fraction must be in (0, 1], got {self.gpu_memory_fraction}")
         if self.collapse_check_interval_steps is None:
             self.collapse_check_interval_steps = 5 * self.eval_interval_steps
+
+    def residue_head_table(self) -> list[int]:
+        """Head index of each residue code (0..NUM_RESIDUE_CLASSES-1) for the stratified SAE."""
+        if self.head_residues.count("other") != 1:
+            raise ValueError("head_residues needs exactly one 'other' head, which takes every residue not listed elsewhere")
+        table = [-1] * NUM_RESIDUE_CLASSES
+        for head, letters in enumerate(self.head_residues):
+            if letters == "other":
+                continue
+            for letter in letters:
+                if letter not in AA_TO_INDEX:
+                    raise ValueError(f"{letter!r} in head_residues is not one of the 20 amino acids")
+                if table[AA_TO_INDEX[letter]] != -1:
+                    raise ValueError(f"{letter!r} is listed twice in head_residues")
+                table[AA_TO_INDEX[letter]] = head
+        other = self.head_residues.index("other")
+        return [other if head == -1 else head for head in table]
 
     @classmethod
     def from_yaml(cls, yaml_path: str | Path) -> "SAETrainingConfig":

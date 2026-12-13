@@ -20,6 +20,13 @@ from ptm_sae.extraction.reader import SafeTensorsReader
 
 Partition = Literal["discovery_train", "discovery_val"]
 
+# Standard 20 amino acids; anything else (rare/ambiguous codes) falls into one shared "unknown" bucket rather than
+# growing the vocabulary per oddity in the sequence data. A residue's code is its index here, 0..NUM_RESIDUE_CLASSES-1.
+AA_VOCAB = "ACDEFGHIKLMNPQRSTVWY"
+AA_TO_INDEX = {aa: i for i, aa in enumerate(AA_VOCAB)}
+UNKNOWN_INDEX = len(AA_VOCAB)
+NUM_RESIDUE_CLASSES = len(AA_VOCAB) + 1
+
 
 def corpus_fingerprint(corpus_parquet: str | Path) -> str:
     """SHA-256 identity of the corpus content that activations depend on: the (uniprot_id,
@@ -160,9 +167,13 @@ class ActivationPartitionDataset(IterableDataset):
         min_coverage: float = 0.0,
         batch_size: int | None = None,
         exclusions: Sequence[str] = (),
+        residue_codes: bool = False,
     ):
+        if residue_codes and batch_size is None:
+            raise ValueError("residue_codes yields (activations, codes) batches, so it needs batch_size")
         self.partition = partition
         self.batch_size = batch_size
+        self.residue_codes = residue_codes
         self.cache_dir, self.remote_subpath = partition_root(
             cache_dir, remote_subpath, partition, partition_folders
         )
@@ -239,6 +250,13 @@ class ActivationPartitionDataset(IterableDataset):
         self.shard_files = sorted(shard_entries.keys())
         self.total_tokens = total_tokens
 
+        self.sequences: dict[str, str] = {}
+        if residue_codes:
+            corpus_path = hydrate_corpus_file("corpus.parquet", corpus_dir, remote_corpus_repo_id, remote_corpus_subpath, token)
+            wanted = {uniprot_id for ids in shard_entries.values() for uniprot_id in ids}
+            table = pq.read_table(corpus_path, columns=["uniprot_id", "sequence"])
+            self.sequences = {row["uniprot_id"]: row["sequence"] for row in table.to_pylist() if row["uniprot_id"] in wanted}
+
     def set_epoch(self, epoch: int) -> None:
         """Reseeds shard and row shuffling for a new training epoch. Call before each epoch."""
         self.epoch = epoch
@@ -246,7 +264,7 @@ class ActivationPartitionDataset(IterableDataset):
     def __len__(self) -> int:
         return self.total_tokens
 
-    def __iter__(self) -> Iterator[torch.Tensor]:
+    def __iter__(self) -> Iterator[torch.Tensor | tuple[torch.Tensor, torch.Tensor]]:
         worker_info = get_worker_info()
         worker_id = worker_info.id if worker_info else 0
         num_workers = worker_info.num_workers if worker_info else 1
@@ -285,7 +303,10 @@ class ActivationPartitionDataset(IterableDataset):
             held, held_rows = [block[released:]], len(block) - released
             return block[:released]
 
-        def cast(rows: torch.Tensor) -> torch.Tensor:  # after the shuffle: the shards are fp16, so it moves half the bytes
+        def cast(rows: torch.Tensor):  # after the shuffle: the shards are fp16, so it moves half the bytes
+            if self.residue_codes:  # the code rides as the last column through the shuffle (exact in fp16, 0..20)
+                activations, codes = rows[:, :-1], rows[:, -1].long()
+                return (activations if self.dtype is None else activations.to(self.dtype)), codes
             return rows if self.dtype is None else rows.to(self.dtype)
 
         def batches(block: torch.Tensor) -> Iterator[torch.Tensor]:
@@ -307,6 +328,12 @@ class ActivationPartitionDataset(IterableDataset):
             for shard_file in worker_shards:
                 for uniprot_id in self.shard_entries[shard_file]:
                     protein_acts = reader.get_protein_activations(uniprot_id)
+                    if self.residue_codes:
+                        sequence = self.sequences[uniprot_id]
+                        if len(sequence) != len(protein_acts):
+                            raise ValueError(f"{uniprot_id}: the sequence has {len(sequence)} residues but there are {len(protein_acts)} activation rows")
+                        codes = torch.tensor([AA_TO_INDEX.get(aa, UNKNOWN_INDEX) for aa in sequence], dtype=protein_acts.dtype)
+                        protein_acts = torch.cat([protein_acts, codes.unsqueeze(1)], dim=1)
                     held.append(protein_acts)
                     held_rows += len(protein_acts)
                     if held_rows >= self.shuffle_buffer_size:
@@ -339,11 +366,13 @@ def build_partition_dataloader(
     partition_folders: bool = True,
     min_coverage: float = 0.0,
     exclusions: Sequence[str] = (),
+    residue_codes: bool = False,
 ) -> tuple[ActivationPartitionDataset, DataLoader]:
     """Convenience builder wiring an ActivationPartitionDataset into a torch DataLoader.
 
     Returns both the dataset (call `.set_epoch(n)` on it before each epoch to reseed shuffling)
-    and the DataLoader itself, which yields (batch_size, hidden_dim) batches (the last one may be shorter).
+    and the DataLoader itself, which yields (batch_size, hidden_dim) batches (the last one may be shorter), or
+    ((batch, hidden_dim) activations, (batch,) residue codes) pairs with `residue_codes=True`.
     """
     dataset = ActivationPartitionDataset(
         partition=partition,
@@ -363,6 +392,7 @@ def build_partition_dataloader(
         min_coverage=min_coverage,
         batch_size=batch_size,
         exclusions=exclusions,
+        residue_codes=residue_codes,
     )
     loader = DataLoader(
         dataset,

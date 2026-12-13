@@ -352,3 +352,45 @@ def test_partition_root_switches_between_the_per_partition_and_mixed_layouts():
         "act/m/l24/discovery_val",
     )
     assert partition_root("cache/a", None, "discovery_train", True) == (Path("cache/a/discovery_train"), "discovery_train")
+
+
+def test_residue_codes_travel_with_their_rows_through_the_shuffle(tmp_path):
+    """With residue_codes the loader yields (activations, codes): proteinA (marker 1.0, "AAA") is code 0 and proteinC
+    (marker 3.0, "CCCC") is code 1, however the rows are mixed."""
+    cache_dir, corpus_dir = _write_fixture(tmp_path)
+    dataset = ActivationPartitionDataset(
+        "discovery_train", cache_dir=cache_dir, corpus_dir=corpus_dir, **MIXED, shuffle=True, shuffle_buffer_size=4, batch_size=3, residue_codes=True
+    )
+    pairs = [(acts, codes) for acts, codes in dataset]
+    assert sum(len(codes) for _, codes in pairs) == 7
+    for acts, codes in pairs:
+        assert acts.shape[1] == HIDDEN_DIM and acts.dtype == torch.float32 and codes.dtype == torch.long
+        assert torch.equal(codes, torch.where(acts[:, 0] == 1.0, 0, 1))
+    assert sorted(torch.cat([codes for _, codes in pairs]).tolist()) == [0, 0, 0, 1, 1, 1, 1]
+
+
+def test_letters_outside_the_twenty_amino_acids_share_the_unknown_code(tmp_path):
+    cache_dir, corpus_dir = _write_fixture(tmp_path)
+    dataset = ActivationPartitionDataset(
+        "discovery_val", cache_dir=cache_dir, corpus_dir=corpus_dir, **MIXED, shuffle=False, batch_size=8, residue_codes=True
+    )
+    ((_, codes),) = list(dataset)
+    assert codes.tolist() == [20, 20]  # "BB": B is not one of the 20
+
+
+def test_residue_codes_need_a_sequence_as_long_as_the_activations(tmp_path):
+    cache_dir, corpus_dir = _write_fixture(tmp_path)
+    table = pq.read_table(corpus_dir / "corpus.parquet").to_pylist()
+    table[0]["sequence"] = "AA"  # proteinA has 3 activation rows
+    pq.write_table(pa.Table.from_pylist(table), corpus_dir / "corpus.parquet")
+    dataset = ActivationPartitionDataset(
+        "discovery_train", cache_dir=cache_dir, corpus_dir=corpus_dir, **MIXED, shuffle=False, batch_size=4, residue_codes=True
+    )
+    with pytest.raises(ValueError, match="proteinA"):
+        list(dataset)
+
+
+def test_residue_codes_need_batch_mode(tmp_path):
+    cache_dir, corpus_dir = _write_fixture(tmp_path)
+    with pytest.raises(ValueError, match="batch_size"):
+        ActivationPartitionDataset("discovery_train", cache_dir=cache_dir, corpus_dir=corpus_dir, **MIXED, residue_codes=True)

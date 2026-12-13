@@ -6,6 +6,7 @@ from ptm_sae.models.configuration_sae import (
     GatedSAEConfig,
     JumpReLUSAEConfig,
     SAEConfig,
+    StratifiedTopKSAEConfig,
     TopKSAEConfig,
 )
 from ptm_sae.models.modeling_sae import (
@@ -14,6 +15,7 @@ from ptm_sae.models.modeling_sae import (
     JumpReLUSAEModel,
     SAEOutput,
     SAEPreTrainedModel,
+    StratifiedTopKSAEModel,
     TopKSAEModel,
 )
 
@@ -27,6 +29,8 @@ __all__ = [
     "SAEConfig",
     "SAEOutput",
     "SAEPreTrainedModel",
+    "StratifiedTopKSAEConfig",
+    "StratifiedTopKSAEModel",
     "TopKSAEConfig",
     "TopKSAEModel",
 ]
