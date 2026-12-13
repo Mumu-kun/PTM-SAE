@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PTM Sparse Autoencoders: Findings So Far</title>
+<style>
+:root{
+  --bg:#ffffff; --panel:#f5f6f8; --ink:#191919; --ink2:#5c5c5c; --line:#d9dbe0; --grid:#e6e8ec;
+  --s1:#257de0; --s2:#f47230; --s3:#008a70; --s4:#6a4ce2; --warn:#b4540a;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#15171a; --panel:#1e2125; --ink:#efefef; --ink2:#a6a9ae; --line:#33373d; --grid:#2a2d32;
+    --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#9887ef; --warn:#e0904a;
+  }
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:56px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+nav{position:sticky;top:0;z-index:10;background:var(--bg);border-bottom:1px solid var(--line)}
+nav div{max-width:820px;margin:0 auto;padding:10px 16px;display:flex;gap:16px;flex-wrap:wrap;font-size:14px}
+nav a{color:var(--ink2);text-decoration:none}
+nav a:hover{color:var(--ink);text-decoration:underline}
+main{max-width:820px;margin:0 auto;padding:24px 16px 80px}
+h1{font-size:30px;line-height:1.2;margin:16px 0 4px}
+h2{font-size:22px;margin:56px 0 4px;padding-top:12px;border-top:1px solid var(--line)}
+h3{font-size:17px;margin:28px 0 4px}
+.sub{color:var(--ink2);margin:0 0 20px}
+.lead{font-size:18px;font-weight:600;margin:8px 0 12px}
+.take{background:var(--panel);border-left:4px solid var(--s1);padding:12px 16px;border-radius:6px;margin:20px 0}
+.take ol{margin:6px 0 0;padding-left:20px}
+.take li{margin:4px 0}
+.note{background:var(--panel);border-radius:6px;padding:10px 14px;font-size:14.5px;color:var(--ink2);margin:14px 0}
+.note b{color:var(--ink)}
+.caveat{border-left:4px solid var(--warn);padding:8px 14px;margin:14px 0;font-size:14.5px;background:var(--panel);border-radius:0 6px 6px 0}
+figure{margin:22px 0}
+figcaption.t{font-weight:600;margin-bottom:6px}
+figcaption.c{font-size:13.5px;color:var(--ink2);margin-top:6px}
+svg{display:block;width:100%;height:auto;overflow:visible}
+svg text{fill:var(--ink);font-family:inherit}
+svg .m{fill:var(--ink2)}
+svg .gl{stroke:var(--grid);stroke-width:1}
+svg .ax{stroke:var(--ink2);stroke-width:1}
+.box{fill:var(--panel);stroke:var(--line);stroke-width:1.5}
+.arrow{stroke:var(--ink2);stroke-width:1.8;fill:none}
+table{border-collapse:collapse;width:100%;font-size:14.5px;margin:12px 0}
+th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:right}
+th:first-child,td:first-child{text-align:left}
+th{font-weight:600;color:var(--ink2)}
+.ex{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}
+.ex>div{background:var(--panel);border-radius:6px;padding:10px 14px;font-size:14.5px}
+.ex h4{margin:0 0 4px;font-size:14px}
+code{background:var(--panel);padding:1px 5px;border-radius:4px;font-size:.9em}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13.5px;margin:4px 0}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+@media(max-width:600px){.ex{grid-template-columns:1fr}h1{font-size:25px}}
+@media print{
+  nav{display:none}
+  body{font-size:11pt}
+  main{max-width:none;padding:0}
+  h2{break-after:avoid}
+  figure,.take,.caveat,.ex,table{break-inside:avoid}
+  :root{--bg:#fff}
+}
+</style>
+</head>
+<body>
+<nav><div>
+<a href="#top">Summary</a><a href="#question">1 Question</a><a href="#data">2 Data</a><a href="#sae">3 Baseline SAEs</a><a href="#probe">4 What ESM-2 holds</a><a href="#next">5 Next</a><a href="#caveats">Caveats</a>
+</div></nav>
+<main id="top">
+<h1>Do protein language models encode PTMs, and can sparse autoencoders separate them?</h1>
+<p class="sub">Findings so far, Member 1 (architecture and training). State as of 2026-12-11. Source: <code>docs/research/thesis-journal.md</code> (finding numbers F18 to F27 below refer to it), plus the local run files named under each chart.</p>
+
+<div class="take">
+<b>Key takeaways</b>
+<ol>
+<li><b>ESM-2 layer 24 does hold PTM information.</b> A plain linear probe on the 1,280 activations reaches mean AUROC 0.83 over 16 PTM types, against 0.75 for a model that sees only the local sequence (&plusmn;10 residues). Only N-glycosylation is explained as well by the sequence window.</li>
+<li><b>A single neuron is not enough.</b> The best single dimension averages 0.64 AUROC; the signal is spread over many dimensions.</li>
+<li><b>Baseline SAEs train cleanly.</b> At convergence they reach 65 to 80% explained variance (depending on width and sparsity k), with no dead latents and seed-to-seed agreement within 0.2 points. The 85% target is out of reach at k of 256 or less.</li>
+<li><b>Residue collapse by our screening rule is moderate (13 to 18%) and falls with training.</b> A stricter firing-based measure found under 1% in earlier checkpoints, so collapse is not the main problem; PTM selectivity is.</li>
+<li><b>Data are now clean against the partner's held-out set,</b> and the partner's relatedness filter costs at most 0.4 explained-variance points.</li>
+<li><b>Next:</b> trained-versus-random SAE control and per-PTM latent scoring, then modular SAEs. None of these are run yet.</li>
+</ol>
+</div>
+
+<!-- ============ 1 ============ -->
+<h2 id="question">1. The question</h2>
+<p class="lead">Does a pretrained protein model learn post-translational modifications without being told, and can a sparse autoencoder expose them as separate, interpretable units?</p>
+<p>A <b>post-translational modification (PTM)</b> is a chemical change added to a protein after it is made, for example a phosphate on a serine or a ubiquitin on a lysine. <b>ESM-2</b> (650 million parameters) is a protein language model trained only on sequences; it never sees modifications. We read its internal numbers at layer 24 (<b>activations</b>, 1,280 values per amino-acid position) and train a <b>sparse autoencoder (SAE)</b>: a small network that rewrites each activation vector as a sum of a few active <b>latents</b> (learned directions). If the model encodes a PTM, some latent should light up for it.</p>
+
+<figure>
+<figcaption class="t">The pipeline: the SAE is the only component we train, and PTM labels are used only to judge it</figcaption>
+<svg viewBox="0 0 800 190" role="img" aria-label="Pipeline from protein sequence through ESM-2 and SAE to latents, compared against PTM labels">
+ <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--ink2)"/></marker></defs>
+ <rect class="box" x="8" y="50" width="120" height="60" rx="8"/><text x="68" y="77" text-anchor="middle" font-size="14">Protein</text><text x="68" y="95" text-anchor="middle" font-size="14">sequence</text>
+ <rect class="box" x="168" y="50" width="130" height="60" rx="8"/><text x="233" y="77" text-anchor="middle" font-size="14">ESM-2 650M</text><text x="233" y="95" text-anchor="middle" font-size="12" class="m">frozen, layer 24</text>
+ <rect class="box" x="338" y="50" width="130" height="60" rx="8"/><text x="403" y="77" text-anchor="middle" font-size="14">Activations</text><text x="403" y="95" text-anchor="middle" font-size="12" class="m">1,280 per residue</text>
+ <rect class="box" x="508" y="50" width="130" height="60" rx="8" style="stroke:var(--s1);stroke-width:2.5"/><text x="573" y="77" text-anchor="middle" font-size="14">Sparse AE</text><text x="573" y="95" text-anchor="middle" font-size="12" class="m">trained, unsupervised</text>
+ <rect class="box" x="678" y="50" width="114" height="60" rx="8"/><text x="735" y="77" text-anchor="middle" font-size="14">Latents</text><text x="735" y="95" text-anchor="middle" font-size="12" class="m">4,096 or 10,240</text>
+ <path class="arrow" d="M128 80H166" marker-end="url(#ah)"/><path class="arrow" d="M298 80H336" marker-end="url(#ah)"/><path class="arrow" d="M468 80H506" marker-end="url(#ah)"/><path class="arrow" d="M638 80H676" marker-end="url(#ah)"/>
+ <rect class="box" x="508" y="140" width="284" height="40" rx="8" style="stroke-dasharray:5 4"/><text x="650" y="165" text-anchor="middle" font-size="13">PTM site labels: used only for scoring</text>
+ <path class="arrow" d="M735 112V138" marker-end="url(#ah)" style="stroke-dasharray:4 3"/>
+</svg>
+<figcaption class="c">The SAE sees no labels during training, which is what lets us ask whether PTM structure appears "emergently".</figcaption>
+</figure>
+
+<h3>Residue collapse, with one worked example</h3>
+<p><b>Residue collapse</b> is the failure where a latent merely encodes the amino acid, not the modification. Consider lysine (K), which can be ubiquitinated, acetylated or left unmodified:</p>
+<div class="ex">
+<div><h4>Collapsed latent</h4>Fires on lysines. Its top activations are K, K, K, K, whether or not they carry a ubiquitin. It tells us the residue is a lysine and nothing about the PTM, so it adds no evidence that ESM-2 encodes ubiquitination.</div>
+<div><h4>Useful latent</h4>Fires on lysines inside a degron-like context and rarely on other lysines. Among lysines, it separates ubiquitinated from unmodified ones: this is the within-stratum enrichment we score.</div>
+</div>
+<p>To make this fair, each PTM is evaluated only inside its <b>chemical stratum</b> (the residue class: K, S/T, N, Y, R), so "this is a lysine" can never count as evidence.</p>
+
+<!-- ============ 2 ============ -->
+<h2 id="data">2. What we built and fixed: the data</h2>
+<p class="lead">Training and validation are now built around the partner's frozen held-out set, so every model arm is finally scored on one test set that no training protein is related to.</p>
+<p>Earlier, our split and the partner's were almost independent, and ours leaked by their stricter homology definition (F11: 24% of our held-out and 34% of our validation proteins had relatives in our training set). We therefore adopted their held-out set (3,390 proteins) as the final test, and rebuilt our train and validation partitions from their 14,738 discovery proteins, keeping their homology groups whole (decisions D15, D20; F18). We also re-extracted all discovery activations into one flat pool (F23) and published both to new Hub paths.</p>
+
+<figure>
+<figcaption class="t">Data flow: one flat activation pool, partitions defined by a table, one training-time filter</figcaption>
+<svg viewBox="0 0 800 300" role="img" aria-label="Data flow from 18,128 proteins into held-out, discovery pool, train, validation and excluded sets, with a training filter">
+ <rect class="box" x="10" y="115" width="130" height="64" rx="8"/><text x="75" y="142" text-anchor="middle" font-size="14">18,128</text><text x="75" y="160" text-anchor="middle" font-size="12" class="m">human proteins</text>
+ <path class="arrow" d="M140 135L190 70" marker-end="url(#ah)"/><path class="arrow" d="M140 160L190 215" marker-end="url(#ah)"/>
+ <rect class="box" x="192" y="36" width="170" height="64" rx="8" style="stroke:var(--s2);stroke-width:2.5"/><text x="277" y="62" text-anchor="middle" font-size="14">Held-out 3,390</text><text x="277" y="80" text-anchor="middle" font-size="12" class="m">partner's test, untouched</text>
+ <rect class="box" x="192" y="188" width="170" height="64" rx="8"/><text x="277" y="214" text-anchor="middle" font-size="14">Discovery 14,738</text><text x="277" y="232" text-anchor="middle" font-size="12" class="m">6.03M tokens, flat pool</text>
+ <path class="arrow" d="M362 205L420 140" marker-end="url(#ah)"/><path class="arrow" d="M362 225L420 225" marker-end="url(#ah)"/><path class="arrow" d="M362 245L420 275" marker-end="url(#ah)"/>
+ <rect class="box" x="422" y="108" width="190" height="64" rx="8"/><text x="517" y="134" text-anchor="middle" font-size="14">Train 12,946</text><text x="517" y="152" text-anchor="middle" font-size="12" class="m">5.25M tokens</text>
+ <rect class="box" x="422" y="192" width="190" height="64" rx="8"/><text x="517" y="218" text-anchor="middle" font-size="14">Validation 1,718</text><text x="517" y="236" text-anchor="middle" font-size="12" class="m">0.75M tokens</text>
+ <rect class="box" x="422" y="266" width="190" height="30" rx="8" style="stroke-dasharray:5 4"/><text x="517" y="286" text-anchor="middle" font-size="12" class="m">74 direct relatives set aside</text>
+ <path class="arrow" d="M612 140L660 140" marker-end="url(#ah)"/>
+ <rect class="box" x="662" y="88" width="130" height="104" rx="8" style="stroke:var(--s1);stroke-width:2.5"/><text x="727" y="116" text-anchor="middle" font-size="13">Filter at</text><text x="727" y="134" text-anchor="middle" font-size="13">training time</text><text x="727" y="156" text-anchor="middle" font-size="12" class="m">partner's list:</text><text x="727" y="172" text-anchor="middle" font-size="12" class="m">2,100 proteins</text>
+ <text x="662" y="215" font-size="12" class="m">Validation is never filtered.</text>
+</svg>
+<figcaption class="c">Protein and token counts from journal F18, F23 and O21. Whole homology groups stay on one side of every split.</figcaption>
+</figure>
+
+<p><b>The filter is cheap.</b> The partner drops discovery proteins related to their held-out set (domain-level identity of at least 0.40 over at least 50 residues). In a paired run (same seed, same settings, with and without the filter) the filter costs at most 0.4 explained-variance points (F25):</p>
+<table>
+<tr><th>3,000-step runs, width 4,096</th><th>EV unfiltered (2 seeds)</th><th>EV filtered (2 seeds)</th><th>Gap</th></tr>
+<tr><td>k = 64</td><td>63.5 / 62.3</td><td>62.6 / 62.5</td><td>-0.4</td></tr>
+<tr><td>k = 256</td><td>75.1 / 74.3</td><td>74.5 / 74.5</td><td>-0.2</td></tr>
+</table>
+<p class="note"><b>Caveat.</b> The paired run used the union of the partner's list and our own window rule (2,156 proteins, 16.7% of training); the headline filter is the partner's list alone (2,100, 16.2%). The journal treats F25 as still valid; it was not re-run. Values were checked against <code>runs/sweeps/topk_filter_pair/</code>.</p>
+
+<!-- ============ 3 ============ -->
+<h2 id="sae">3. Baseline SAE results at convergence</h2>
+<p class="lead">Monolithic TopK SAEs train stably to 65 to 80% explained variance; more latents and a larger k both help, and nothing dies.</p>
+<p><b>Explained variance (EV)</b> is the share of the activation variance the SAE reconstructs. <b>k</b> is how many latents may be active per residue (a TopK SAE keeps the k largest). <b>Width</b> is the number of latents. Six 24,000-step runs were trained on the flat pool with the partner's filter on; EV is measured on unfiltered validation.</p>
+
+<figure>
+<figcaption class="t">Explained variance rises with k and with width, but 85% is not reached at k of 256 or less</figcaption>
+<div id="evchart"></div>
+<figcaption class="c">Source: <code>runs/sweeps/topk_baseline_long/*/metrics.jsonl</code>, last validation row (step 24,000). Width 4,096 shows the mean of two seeds (they differ by at most 0.2 points); width 10,240 is a single seed. The dotted line is the 85% target.</figcaption>
+</figure>
+
+<p>An earlier k-sweep (F2, 3,000 steps, width 4,096) shows that 85% needs k of about 512 (EV 58.5, 62.4, 67.5, 74.3, 84.9, 97.0% at k = 32 to 1,024), so we compare architectures at matched k (64 and 256) and along the whole curve rather than against a fixed 85% gate.</p>
+
+<figure>
+<figcaption class="t">Collapse by the top-10 rule falls slowly with training and is lower in the wider dictionary</figcaption>
+<div id="colchart"></div>
+<div class="legend"><span><i style="background:var(--s1)"></i>k = 64</span><span><i style="background:var(--s2)"></i>k = 256</span><span>solid: width 4,096 (thin line: second seed) &nbsp; dashed: width 10,240</span></div>
+<figcaption class="c">Source: <code>residue_dominance/collapse_rate_alive</code> in the six long runs, logged every 4,000 steps. Final values: 15.0 / 14.8 and 17.5 / 16.8 (width 4,096, k = 64 / 256, two seeds), 13.4 and 16.7 (width 10,240). The y axis starts at 12%.</figcaption>
+</figure>
+
+<ul>
+<li><b>No dead latents.</b> The never-fired fraction on validation is 0.0% in all six runs, so no auxiliary revival loss is needed.</li>
+<li><b>Seeds agree on the metrics</b> (EV within 0.2 points). Earlier checkpoint work found the dictionaries themselves are not reproducible: only about 3.5% of latents recur across seeds (F9), so individual latents must be validated per run, not treated as canonical.</li>
+<li><b>Collapse is lower than at 3,000 steps</b> (by 1.9 to 2.6 points against the filtered 3,000-step values), i.e. longer training does not make it worse.</li>
+<li><b>How alarming is 13 to 18%?</b> The top-10 rule takes each latent's ten strongest activations on validation and flags the latent if at least seven of them fall on the same amino acid. A stricter, firing-based measure (a latent with at least 70% of all its firing on one residue) found only 0.1 to 0.6% in the earlier 3,000-step checkpoints, so the top-10 rule overstates collapse about 40-fold (F7). That firing-based comparison has not been repeated on the converged runs.</li>
+</ul>
+
+<!-- ============ 4 ============ -->
+<h2 id="probe">4. How much PTM information ESM-2 already holds</h2>
+<p class="lead">A linear probe on layer 24 beats a sequence-window model for 15 of 16 PTM types, so the activations carry more than the local motif; the exception is N-glycosylation.</p>
+<p>This control needs no SAE and sets the ceiling a PTM-specific latent can be compared against. For each PTM type we ask: among residues of the right chemical stratum, can a classifier tell modified from unlabelled? Three predictors, scored by <b>AUROC</b> (0.5 = chance, 1 = perfect) on validation proteins:</p>
+<ul>
+<li><b>Probe:</b> a linear classifier on all 1,280 activations.</li>
+<li><b>Window:</b> the same classifier on a one-hot encoding of the &plusmn;10 neighbouring residues, with no ESM-2. It shows how much a local sequence motif explains.</li>
+<li><b>Best dimension:</b> the single raw activation dimension that separates best; a latent should at least beat this to be interesting.</li>
+</ul>
+
+<figure>
+<figcaption class="t">ESM-2 adds the most beyond local sequence for lysine acylations; N-glycosylation is a pure sequence motif</figcaption>
+<div class="legend"><span><i style="background:var(--s1)"></i>Probe on ESM-2 (1,280 dims)</span><span><i style="background:var(--s2)"></i>Sequence window (&plusmn;10)</span><span><i style="background:var(--s3)"></i>Best single dimension</span></div>
+<div id="probechart"></div>
+<figcaption class="c">Source: <code>runs/linear_probe/probe.parquet</code> (AUROC on <code>discovery_val</code>). Rows sorted by probe minus window. Means over the 16 types: probe 0.83, window 0.75, best dimension 0.64 (the last has maximum 0.72). Letters are the chemical stratum. Only the 16 PTM types with at least 100 positives are shown.</figcaption>
+</figure>
+
+<ul>
+<li><b>Where local sequence suffices:</b> N-glycosylation (window 0.967 against probe 0.952), which follows the known N-X-S/T sequon. Arginine methylation (0.845 against 0.869) and O-GlcNAcylation (0.782 against 0.818) are also close.</li>
+<li><b>Where ESM-2 adds information:</b> lysine acylations by 0.09 to 0.18 AUROC, for example malonylation 0.89 against 0.71, succinylation 0.90 against 0.78, 2-hydroxyisobutyrylation 0.88 against 0.77.</li>
+<li><b>Hardest to predict:</b> tyrosine phosphorylation 0.73, ubiquitination 0.72, glycation 0.68.</li>
+<li><b>Reading:</b> the information is distributed. No single dimension exceeds 0.72, yet the full probe reaches 0.95 for some types. That is the gap a good SAE would have to close with a handful of latents.</li>
+</ul>
+<p class="caveat"><b>Caveat.</b> One train/validation fold only; "negatives" are unlabelled residues of the same stratum, and labels are incomplete, so some negatives are really modified and AUROC values are conservative. The window baseline here is a linear model and a stronger sequence model could narrow the gap.</p>
+
+<!-- ============ 5 ============ -->
+<h2 id="next">5. What this means and what comes next</h2>
+<p class="lead">The baseline works and the information is there; the open question is whether any SAE latent exposes it better than a raw dimension.</p>
+<p>Earlier checkpoint analysis (3,000-step runs, exploratory, no statistical null) points at selectivity as the weak spot: for lysine ubiquitination and acetylation the best latent did not beat the best raw dimension (F8), while N-glycosylation was twice as good (0.65 against 0.34 average precision). The partner's evaluation of public SAEs reached the same conclusion: few latents are specific to any PTM (F15). A pairwise "PolySAE" crosstalk term added only 0.08 to 0.10 EV points over a matched linear control, so it was dropped from the near-term plan (F10, D14).</p>
+
+<table>
+<tr><th>Next step</th><th>Question it answers</th><th>Status</th></tr>
+<tr><td>Trained-vs-random SAE control, scored per PTM type</td><td>Does training add PTM-relevant structure beyond what a random dictionary gives?</td><td>Planned, needs the converged baselines (now available)</td></tr>
+<tr><td>Sequence-window SAE (input: local sequence only, no ESM-2)</td><td>Do SAE latents on ESM-2 find anything a sequence-only SAE cannot?</td><td>Idea only, decide after the window baseline (now done)</td></tr>
+<tr><td>Stratified modular SAE (heads per K, S/T, N, Y), compared with a monolithic SAE of equal width and L0</td><td>Does chemical partitioning improve within-stratum selectivity without residue collapse?</td><td>Planned, not built</td></tr>
+<tr><td>Score the models on the partner's held-out set, once</td><td>The headline numbers</td><td>Not yet touched, by design</td></tr>
+</table>
+
+<h2 id="caveats">Caveats and open questions</h2>
+<ul>
+<li><b>Held-out set not yet used.</b> Everything above is on discovery validation, which is one family-heavy sample (a single olfactory-receptor-like cluster is 17.9% of old validation tokens; F4, kept on purpose, D13).</li>
+<li><b>Comparison of training lengths.</b> The filter-pair runs are 3,000 steps; the baseline runs are 24,000. The values are comparable only within each set.</li>
+<li><b>Single seed in places.</b> Width 10,240 has one seed; width 4,096 has two. Seed noise earlier measured as about 1.0 point for EV and collapse at 3,000 steps, so differences below 2 points should not be read as real.</li>
+<li><b>Collapse measures disagree by about 40x</b> (top-10 rule versus firing-based). Which one is the primary measure is not yet confirmed (D12).</li>
+<li><b>Probe ceiling is single-fold</b> and its negatives include unlabelled true positives.</li>
+<li><b>Layer 24 was chosen for availability and comparability</b> with public baselines, not from per-layer evidence for PTMs (F17); a layer sweep is planned.</li>
+<li><b>Training data are human only.</b> A starvation test (25, 50, 100% of training proteins) is planned (D16). ESM-2 has also seen all these proteins during pretraining; CD-HIT at 40% misses remote homologs.</li>
+<li><b>Training differs from the partner's</b> (masked live forward pass, larger pool), so absolute reconstruction numbers are not comparable with theirs (F14).</li>
+</ul>
+</main>
+
+<script>
+(function(){
+var NS="http://www.w3.org/2000/svg";
+function el(tag,attrs,parent,text){var e=document.createElementNS(NS,tag);for(var k in attrs)e.setAttribute(k,attrs[k]);if(text!==undefined)e.textContent=text;if(parent)parent.appendChild(e);return e;}
+function svg(host,w,h,label){var s=el("svg",{viewBox:"0 0 "+w+" "+h,role:"img","aria-label":label},null);document.getElementById(host).appendChild(s);return s;}
+
+/* ---------- data (from runs/ files) ---------- */
+var STEPS=[4000,8000,12000,16000,20000,24000];
+var COLLAPSE={
+ "w4096_k64":[16.63,16.41,15.75,15.31,14.92,14.99],
+ "w4096_k64_s1":[16.31,15.75,15.41,14.45,14.60,14.77],
+ "w4096_k256":[18.02,17.11,17.55,17.46,17.50,17.50],
+ "w4096_k256_s1":[18.77,17.77,17.41,17.11,17.46,16.82],
+ "w10240_k64":[16.00,14.35,13.83,13.93,13.51,13.37],
+ "w10240_k256":[17.42,17.04,16.70,16.67,16.27,16.69]
+};
+var EV={ /* final val explained variance, step 24000, percent */
+ w4096_k64:[65.11,64.95], w4096_k256:[77.57,77.55],
+ w10240_k64:[70.06], w10240_k256:[79.98]
+};
+var PROBE=[ /* type, stratum, probe, window, best single dim */
+["2-hydroxyisobutyrylation","K",0.880,0.772,0.668],["acetylation","K",0.800,0.698,0.588],
+["beta-hydroxybutyrylation","K",0.925,0.838,0.710],["crotonylation","K",0.868,0.765,0.643],
+["glycation","K",0.678,0.614,0.585],["malonylation","K",0.892,0.709,0.615],
+["methylation (K)","K",0.772,0.694,0.571],["succinylation","K",0.902,0.777,0.636],
+["sumoylation","K",0.828,0.687,0.591],["ubiquitination","K",0.721,0.628,0.569],
+["O-GlcNAcylation","ST",0.818,0.782,0.693],["O-glycosylation","ST",0.845,0.778,0.720],
+["phosphorylation (S/T)","ST",0.768,0.731,0.642],["N-glycosylation","N",0.952,0.967,0.700],
+["phosphorylation (Y)","Y",0.728,0.705,0.584],["methylation (R)","R",0.869,0.845,0.718]
+];
+
+/* ---------- EV by configuration: grouped bars ---------- */
+(function(){
+ var W=760,H=300,L=50,R=10,T=14,B=56,s=svg("evchart",W,H,"Bar chart of validation explained variance by width and k");
+ var y=function(v){return T+(H-T-B)*(1-v/100);};
+ [0,25,50,75,100].forEach(function(v){el("line",{x1:L,x2:W-R,y1:y(v),y2:y(v),class:"gl"},s);el("text",{x:L-8,y:y(v)+4,"text-anchor":"end","font-size":12,class:"m"},s,v+"%");});
+ el("line",{x1:L,x2:W-R,y1:y(85),y2:y(85),stroke:"var(--ink2)","stroke-dasharray":"3 4","stroke-width":1.2},s);
+ el("text",{x:W-R,y:y(85)-5,"text-anchor":"end","font-size":12,class:"m"},s,"85% target");
+ var groups=[["Width 4,096",[["k = 64",65.03,"s1"],["k = 256",77.56,"s2"]]],["Width 10,240",[["k = 64",70.06,"s1"],["k = 256",79.98,"s2"]]]];
+ var gw=(W-L-R)/2,bw=70;
+ groups.forEach(function(g,gi){
+  var cx=L+gw*gi+gw/2;
+  g[1].forEach(function(b,bi){
+   var x=cx+(bi-1)*(bw+8)+4,h=(H-T-B)*b[1]/100,col="var(--"+b[2]+")";
+   el("rect",{x:x,y:y(b[1]),width:bw,height:h,rx:4,fill:col},s);
+   el("text",{x:x+bw/2,y:y(b[1])-6,"text-anchor":"middle","font-size":14,"font-weight":600},s,b[1].toFixed(1)+"%");
+   el("text",{x:x+bw/2,y:H-B+18,"text-anchor":"middle","font-size":13},s,b[0]);
+  });
+  el("text",{x:cx,y:H-14,"text-anchor":"middle","font-size":14,"font-weight":600},s,g[0]);
+ });
+ el("line",{x1:L,x2:W-R,y1:y(0),y2:y(0),class:"ax"},s);
+ el("title",{},s,"Explained variance: 65.1, 77.6 at width 4096; 70.1, 80.0 at width 10240");
+})();
+
+/* ---------- collapse over steps: lines ---------- */
+(function(){
+ var W=760,H=320,L=50,R=120,T=14,B=44,s=svg("colchart",W,H,"Line chart of residue collapse rate over training steps");
+ var ymin=12,ymax=19.5;
+ var x=function(v){return L+(W-L-R)*(v-4000)/20000;};
+ var y=function(v){return T+(H-T-B)*(1-(v-ymin)/(ymax-ymin));};
+ [12,14,16,18].forEach(function(v){el("line",{x1:L,x2:W-R,y1:y(v),y2:y(v),class:"gl"},s);el("text",{x:L-8,y:y(v)+4,"text-anchor":"end","font-size":12,class:"m"},s,v+"%");});
+ STEPS.forEach(function(v){el("text",{x:x(v),y:H-B+20,"text-anchor":"middle","font-size":12,class:"m"},s,(v/1000)+"k");});
+ el("text",{x:(L+W-R)/2,y:H-6,"text-anchor":"middle","font-size":13,class:"m"},s,"Training step");
+ el("line",{x1:L,x2:W-R,y1:y(ymin),y2:y(ymin),class:"ax"},s);
+ var defs=[
+  ["w4096_k256","var(--s2)",0,3,"k256, w4,096"],["w4096_k256_s1","var(--s2)",0,1.2,null],
+  ["w10240_k256","var(--s2)",1,3,"k256, w10,240"],
+  ["w4096_k64","var(--s1)",0,3,"k64, w4,096"],["w4096_k64_s1","var(--s1)",0,1.2,null],
+  ["w10240_k64","var(--s1)",1,3,"k64, w10,240"]
+ ];
+ defs.forEach(function(d){
+  var v=COLLAPSE[d[0]],pts=v.map(function(a,i){return x(STEPS[i])+","+y(a);}).join(" ");
+  var a={points:pts,fill:"none",stroke:d[1],"stroke-width":d[3],"stroke-linejoin":"round","stroke-linecap":"round"};
+  if(d[2])a["stroke-dasharray"]="7 5";
+  if(d[3]<2)a.opacity=0.6;
+  el("polyline",a,s);
+  v.forEach(function(q,i){if(d[3]>2){var c=el("circle",{cx:x(STEPS[i]),cy:y(q),r:3.5,fill:d[1],stroke:"var(--bg)","stroke-width":2},s);el("title",{},c,d[4]+" step "+STEPS[i]+": "+q.toFixed(1)+"%");}});
+  if(d[4]){var last=v[v.length-1];var dy=(d[0]=="w4096_k256")?-4:(d[0]=="w10240_k256")?10:(d[0]=="w4096_k64")?-3:8;
+   el("text",{x:x(24000)+10,y:y(last)+dy+4,"font-size":12.5,"font-weight":600},s,d[4]+"  "+last.toFixed(1));}
+ });
+})();
+
+/* ---------- probe vs window vs best dim: grouped horizontal bars ---------- */
+(function(){
+ var rows=PROBE.slice().sort(function(a,b){return (b[2]-b[3])-(a[2]-a[3]);});
+ var rowH=48,L=170,R=50,T=24,W=760,H=T+rows.length*rowH+34,s=svg("probechart",W,H,"Grouped bars of AUROC for probe, window and best dimension per PTM type");
+ var x=function(v){return L+(W-L-R)*(v-0.5)/0.5;};
+ [0.5,0.6,0.7,0.8,0.9,1.0].forEach(function(v){el("line",{x1:x(v),x2:x(v),y1:T-6,y2:H-30,class:"gl"},s);el("text",{x:x(v),y:H-12,"text-anchor":"middle","font-size":12,class:"m"},s,v.toFixed(1));});
+ el("text",{x:(L+W-R)/2,y:T-10,"text-anchor":"middle","font-size":12,class:"m"},s,"AUROC (0.5 = chance; axis starts at 0.5)");
+ var cols=["var(--s1)","var(--s2)","var(--s3)"],names=["probe","window","best dim"];
+ rows.forEach(function(r,i){
+  var y0=T+i*rowH;
+  el("text",{x:L-8,y:y0+rowH/2-1,"text-anchor":"end","font-size":13},s,r[0]);
+  el("text",{x:L-8,y:y0+rowH/2+13,"text-anchor":"end","font-size":11,class:"m"},s,r[1]+"  (probe - window "+((r[2]-r[3])>=0?"+":"")+(r[2]-r[3]).toFixed(2)+")");
+  [2,3,4].forEach(function(k,j){
+   var by=y0+5+j*11,w=x(r[k])-x(0.5);
+   var b=el("rect",{x:x(0.5),y:by,width:Math.max(w,1),height:9,rx:2,fill:cols[j]},s);
+   el("title",{},b,r[0]+" "+names[j]+": "+r[k].toFixed(3));
+   if(j<2)el("text",{x:x(r[k])+5,y:by+8,"font-size":10.5,class:"m"},s,r[k].toFixed(2));
+   else el("text",{x:x(r[k])+5,y:by+8,"font-size":10.5,class:"m"},s,r[k].toFixed(2));
+  });
+ });
+})();
+})();
+</script>
+</body>
+</html>
