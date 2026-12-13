@@ -1,0 +1,40 @@
+# Design sweep for the first stratified (hard-routed) SAE, decision D26 (docs/research/thesis-journal.md): how to split a fixed total width
+# of 4,096 latents between the heads K, S/T, N, Y, R and "other" (every remaining amino acid). Three splits and a plain TopK control
+# (two seeds, so the seed-to-seed spread of the per-PTM AP is measured in the same sweep), all at k = 64, 3,000 steps, one seed per split, trained on all discovery_train proteins (design sweeps do not apply the partner's filter) and
+# scored on the unfiltered discovery_val. The notebook then scores every checkpoint and an untrained twin of each with
+# scripts/analyze_checkpoints.py (per-PTM best-latent AP; S2).
+#
+# Training tokens per head in discovery_train (5,245,440): K 5.69%, S/T 13.19%, N 3.51%, Y 2.82%, R 5.78%, other 69.0%.
+#   proportional  widths follow the token shares (same tokens per latent in every head, small heads for the PTM strata)
+#   equal         about 683 latents per head (big heads for rare strata, about 5x fewer tokens per latent in N than in "other")
+#   sqrt          widths follow the square root of the token shares (in between)
+# Order of head_widths: K, S/T, N, Y, R, other.
+#
+# Hypotheses, fixed before any result. The thresholds were proposed by Claude and confirmed by the user on 12-14, before launch.
+#   H-M1  the cost is small       the split with the best val EV is within 3.0 points of the mean of the two plain controls; refuted otherwise
+#                                 (residue routing then costs more reconstruction than a modular design can afford at this width)
+#   H-M2  the heads help          for at least one split, in at least 3 of the 5 strata (K, S/T, N, Y, R) the mean best-latent AP over the
+#                                 PTM types scored is at least 1.2 times the LARGER of the two plain controls' means for that stratum;
+#                                 refuted otherwise (routing by residue alone then does not concentrate PTM signal at this width and
+#                                 length). N, Y and R hold one PTM type each, so their means are single noisy numbers: per-type values
+#                                 are reported next to the verdict, and the plain seeds' own difference says how large a 1.2 gap is
+#   H-M3  no head is starved      val never-fired fraction below 5% for the split(s) that pass H-M2 (all three if none does)
+#   H-M4  training adds signal    for every split, the trained best latent beats its untrained twin's for more than half of the PTM types
+# Choice for width 10,240: the split that passes H-M1 with the most strata above the H-M2 bar (ties: highest EV).
+# Caveat fixed in advance: at 3,000 steps a rare head sees each of its tokens only about 2 to 3 times, so a long-run ranking may differ;
+# if the ranking looks odd the best two splits are repeated for longer. The collapse canaries are not run (collapse is excluded by
+# construction inside a head, D3).
+#
+# Kaggle: PTM_SAE_SWEEP_SPEC=sweeps/stratified_w4096_split.yaml PTM_SAE_ANALYSIS=1 PTM_SAE_BENCHMARK=0 (see scripts/kaggle_run.py push).
+
+base_config: configs/train_topk_baseline.yaml
+group: stratified_w4096_split
+tags: [ablation-phase3, stratified, design-sweep]
+max_parallel: 2
+
+runs:
+  - {name: plain_w4096_k64, set: &common {d_hidden: 4096, k: 64, seed: 0, learning_rate: 0.0004, total_steps: 3000, eval_interval_steps: 500, train_eval_tokens: 100000, train_exclusions: []}}
+  - {name: plain_w4096_k64_s1, set: {<<: *common, seed: 1}}
+  - {name: strat_proportional, set: &strat {<<: *common, sae_type: stratified_topk, enable_collapse_check: false, enable_residue_dominance_check: false, head_residues: [K, ST, N, Y, R, other], head_widths: [233, 540, 144, 116, 237, 2826]}}
+  - {name: strat_equal, set: {<<: *strat, head_widths: [683, 683, 683, 683, 682, 682]}}
+  - {name: strat_sqrt, set: {<<: *strat, head_widths: [482, 733, 378, 339, 486, 1678]}}
