@@ -67,21 +67,22 @@ code{background:var(--panel);padding:1px 5px;border-radius:4px;font-size:.9em}
 </head>
 <body>
 <nav><div>
-<a href="#top">Summary</a><a href="#question">1 Question</a><a href="#data">2 Data</a><a href="#sae">3 Baseline SAEs</a><a href="#probe">4 What ESM-2 holds</a><a href="#next">5 Next</a><a href="#caveats">Caveats</a>
+<a href="#top">Summary</a><a href="#question">1 Question</a><a href="#data">2 Data</a><a href="#sae">3 Baseline SAEs</a><a href="#probe">4 What ESM-2 holds</a><a href="#twin">5 Does training help</a><a href="#next">6 Next</a><a href="#caveats">Caveats</a>
 </div></nav>
 <main id="top">
 <h1>Do protein language models encode PTMs, and can sparse autoencoders separate them?</h1>
-<p class="sub">Findings so far, Member 1 (architecture and training). State as of 2026-12-11. Source: <code>docs/research/thesis-journal.md</code> (finding numbers F18 to F27 below refer to it), plus the local run files named under each chart.</p>
+<p class="sub">Findings so far, Member 1 (architecture and training). State as of 2026-12-14. Source: <code>docs/research/thesis-journal.md</code> (finding numbers F18 to F29 below refer to it), plus the local run files named under each chart.</p>
 
 <div class="take">
 <b>Key takeaways</b>
 <ol>
 <li><b>ESM-2 layer 24 does hold PTM information.</b> A plain linear probe on the 1,280 activations reaches mean AUROC 0.83 over 16 PTM types, against 0.75 for a model that sees only the local sequence (&plusmn;10 residues). Only N-glycosylation is explained as well by the sequence window.</li>
 <li><b>A single neuron is not enough.</b> The best single dimension averages 0.64 AUROC; the signal is spread over many dimensions.</li>
-<li><b>Baseline SAEs train cleanly.</b> At convergence they reach 65 to 80% explained variance (depending on width and sparsity k), with no dead latents and seed-to-seed agreement within 0.2 points. The 85% target is out of reach at k of 256 or less.</li>
-<li><b>Residue collapse by our screening rule is moderate (13 to 18%) and falls with training.</b> A stricter firing-based measure found under 1% in earlier checkpoints, so collapse is not the main problem; PTM selectivity is.</li>
+<li><b>Baseline SAEs train cleanly and repeat.</b> At convergence they reach 65 to 81% explained variance (depending on width, sparsity k and sparsity rule), with no dead latents. A second seed at width 10,240 agrees within 0.1 EV points, and BatchTopK (the partner's SAE type) adds only 0.5 to 0.9 points. The 85% target is out of reach at k of 256 or less.</li>
+<li><b>Residue collapse by our screening rule is moderate (13 to 17%) and falls with training.</b> The stricter firing-based measure, now repeated on the converged width-10,240 runs, flags only 0.03 to 0.3% of latents, so collapse is not the main problem; PTM selectivity is.</li>
+<li><b>Training does add PTM structure, unevenly.</b> For 15 of 16 PTM types the best latent of a trained SAE beats the best latent of an untrained twin of the same architecture. The big win is N-glycosylation (average precision 0.70 against 0.10); for most lysine modifications the margins are small.</li>
 <li><b>Data are now clean against the partner's held-out set,</b> and the partner's relatedness filter costs at most 0.4 explained-variance points.</li>
-<li><b>Next:</b> trained-versus-random SAE control and per-PTM latent scoring, then modular SAEs. None of these are run yet.</li>
+<li><b>Next:</b> the first modular (stratified) SAE. The design is chosen (hard routing by amino acid, heads without a shared part); a small sweep at width 4,096 will pick how the latents are split between heads. Nothing of it is built or trained yet.</li>
 </ol>
 </div>
 
@@ -147,13 +148,13 @@ code{background:var(--panel);padding:1px 5px;border-radius:4px;font-size:.9em}
 
 <!-- ============ 3 ============ -->
 <h2 id="sae">3. Baseline SAE results at convergence</h2>
-<p class="lead">Monolithic TopK SAEs train stably to 65 to 80% explained variance; more latents and a larger k both help, and nothing dies.</p>
-<p><b>Explained variance (EV)</b> is the share of the activation variance the SAE reconstructs. <b>k</b> is how many latents may be active per residue (a TopK SAE keeps the k largest). <b>Width</b> is the number of latents. Six 24,000-step runs were trained on the flat pool with the partner's filter on; EV is measured on unfiltered validation.</p>
+<p class="lead">Monolithic SAEs train stably to 65 to 81% explained variance; more latents and a larger k both help, nothing dies, and a repeat with a different seed gives the same numbers.</p>
+<p><b>Explained variance (EV)</b> is the share of the activation variance the SAE reconstructs. <b>k</b> is how many latents may be active per residue. <b>Width</b> is the number of latents. A <b>TopK</b> SAE keeps the k largest latents of each residue; <b>BatchTopK</b> (the partner's type) lets some residues use more and some fewer, with the same average k over a batch. Ten 24,000-step runs were trained on the flat pool with the partner's filter on: TopK at width 4,096 and 10,240 (two seeds each) and BatchTopK at 10,240 (one seed). EV is measured on unfiltered validation. Width 10,240 is now the base width (decision D25); 4,096 stays the cheap width for design sweeps.</p>
 
 <figure>
 <figcaption class="t">Explained variance rises with k and with width, but 85% is not reached at k of 256 or less</figcaption>
 <div id="evchart"></div>
-<figcaption class="c">Source: <code>runs/sweeps/topk_baseline_long/*/metrics.jsonl</code>, last validation row (step 24,000). Width 4,096 shows the mean of two seeds (they differ by at most 0.2 points); width 10,240 is a single seed. The dotted line is the 85% target.</figcaption>
+<figcaption class="c">Source: last validation row (step 24,000) of <code>runs/sweeps/topk_baseline_long/*</code>, <code>runs/kaggle_w10240_seed1/</code> and <code>runs/kaggle_batchtopk_w10240/</code> (F26, F28, F29). TopK bars are the mean of two seeds (they differ by at most 0.2 points); BatchTopK is a single seed. The dotted line is the 85% target.</figcaption>
 </figure>
 
 <p>An earlier k-sweep (F2, 3,000 steps, width 4,096) shows that 85% needs k of about 512 (EV 58.5, 62.4, 67.5, 74.3, 84.9, 97.0% at k = 32 to 1,024), so we compare architectures at matched k (64 and 256) and along the whole curve rather than against a fixed 85% gate.</p>
@@ -161,16 +162,26 @@ code{background:var(--panel);padding:1px 5px;border-radius:4px;font-size:.9em}
 <figure>
 <figcaption class="t">Collapse by the top-10 rule falls slowly with training and is lower in the wider dictionary</figcaption>
 <div id="colchart"></div>
-<div class="legend"><span><i style="background:var(--s1)"></i>k = 64</span><span><i style="background:var(--s2)"></i>k = 256</span><span>solid: width 4,096 (thin line: second seed) &nbsp; dashed: width 10,240</span></div>
-<figcaption class="c">Source: <code>residue_dominance/collapse_rate_alive</code> in the six long runs, logged every 4,000 steps. Final values: 15.0 / 14.8 and 17.5 / 16.8 (width 4,096, k = 64 / 256, two seeds), 13.4 and 16.7 (width 10,240). The y axis starts at 12%.</figcaption>
+<div class="legend"><span><i style="background:var(--s1)"></i>k = 64</span><span><i style="background:var(--s2)"></i>k = 256</span><span>solid: width 4,096 &nbsp; dashed: width 10,240 (thin line: second seed of each)</span></div>
+<figcaption class="c">Source: <code>residue_dominance/collapse_rate_alive</code> in the six long runs, logged every 4,000 steps. Final values: 15.0 / 14.8 and 17.5 / 16.8 (width 4,096, k = 64 / 256, two seeds), 13.4 / 13.2 and 16.7 / 16.7 (width 10,240, two seeds). BatchTopK at 10,240 ends at 13.9 (k = 64) and 14.9 (k = 256), not drawn. The y axis starts at 12%.</figcaption>
 </figure>
 
 <ul>
-<li><b>No dead latents.</b> The never-fired fraction on validation is 0.0% in all six runs, so no auxiliary revival loss is needed.</li>
-<li><b>Seeds agree on the metrics</b> (EV within 0.2 points). Earlier checkpoint work found the dictionaries themselves are not reproducible: only about 3.5% of latents recur across seeds (F9), so individual latents must be validated per run, not treated as canonical.</li>
+<li><b>No dead latents.</b> The never-fired fraction on validation is 0.0% in all ten runs, so no auxiliary revival loss is needed.</li>
+<li><b>Seeds agree on the metrics</b> (EV within 0.2 points at width 4,096; at width 10,240 the second seed gives 70.1 / 80.0 against 70.06 / 79.98, and collapse 13.2 / 16.7 against 13.4 / 16.7). Earlier checkpoint work found the dictionaries themselves are not reproducible: only about 3.5% of latents recur across seeds (F9), so individual latents must be validated per run, not treated as canonical.</li>
 <li><b>Collapse is lower than at 3,000 steps</b> (by 1.9 to 2.6 points against the filtered 3,000-step values), i.e. longer training does not make it worse.</li>
-<li><b>How alarming is 13 to 18%?</b> The top-10 rule takes each latent's ten strongest activations on validation and flags the latent if at least seven of them fall on the same amino acid. A stricter, firing-based measure (a latent with at least 70% of all its firing on one residue) found only 0.1 to 0.6% in the earlier 3,000-step checkpoints, so the top-10 rule overstates collapse about 40-fold (F7). That firing-based comparison has not been repeated on the converged runs.</li>
+<li><b>How alarming is 13 to 18%?</b> The top-10 rule takes each latent's ten strongest activations on validation and flags the latent if at least seven of them fall on the same amino acid. A stricter, firing-based measure (a latent with at least 70% of all its firing on one residue) found only 0.1 to 0.6% in the earlier 3,000-step checkpoints, so the top-10 rule overstates collapse about 40-fold (F7). Repeated on the converged width-10,240 runs (scored on all of validation), the firing-based measure flags 0.26% of latents at k = 64 and 0.03% at k = 256 for TopK (second seed), and 0.30% and 0.04% for BatchTopK, so the gap is at least as large as before.</li>
 </ul>
+
+<h3>Does the sparsity rule matter? TopK against BatchTopK</h3>
+<p>BatchTopK is the SAE type of the partner's own in-house dictionaries, so this is the cheapest comparison with their work. We fixed four hypotheses before the run (H-G1 to H-G4, F29); all four held. The active-latent budget was spent as intended (64.7 and 255.8 per residue for k = 64 and 256), reconstruction improved slightly, collapse moved by less than 2 points, and PTM signal in the best latent was the same:</p>
+<table>
+<tr><th></th><th>TopK k = 64</th><th>BatchTopK k = 64</th><th>TopK k = 256</th><th>BatchTopK k = 256</th></tr>
+<tr><td>Explained variance (%)</td><td>70.1</td><td>70.6</td><td>80.0</td><td>80.9</td></tr>
+<tr><td>Collapse, top-10 rule (%)</td><td>13.3</td><td>13.9</td><td>16.7</td><td>14.9</td></tr>
+<tr><td>Mean best-latent AP, 16 PTM types</td><td>0.150</td><td>0.144</td><td>0.148</td><td>0.151</td></tr>
+</table>
+<p class="note"><b>Reading.</b> The sparsity rule is not the lever for PTM selectivity. Explained variance and collapse are the mean of two TopK seeds against one BatchTopK seed; the AP row uses the one TopK seed that was scored (the second), so its seed-to-seed spread is unknown. The 0.5-point EV gain at k = 64 only just clears the 0.5-point bar we set in advance. AP is defined in section 5.</p>
 
 <!-- ============ 4 ============ -->
 <h2 id="probe">4. How much PTM information ESM-2 already holds</h2>
@@ -198,28 +209,56 @@ code{background:var(--panel);padding:1px 5px;border-radius:4px;font-size:.9em}
 <p class="caveat"><b>Caveat.</b> One train/validation fold only; "negatives" are unlabelled residues of the same stratum, and labels are incomplete, so some negatives are really modified and AUROC values are conservative. The window baseline here is a linear model and a stronger sequence model could narrow the gap.</p>
 
 <!-- ============ 5 ============ -->
-<h2 id="next">5. What this means and what comes next</h2>
-<p class="lead">The baseline works and the information is there; the open question is whether any SAE latent exposes it better than a raw dimension.</p>
-<p>Earlier checkpoint analysis (3,000-step runs, exploratory, no statistical null) points at selectivity as the weak spot: for lysine ubiquitination and acetylation the best latent did not beat the best raw dimension (F8), while N-glycosylation was twice as good (0.65 against 0.34 average precision). The partner's evaluation of public SAEs reached the same conclusion: few latents are specific to any PTM (F15). A pairwise "PolySAE" crosstalk term added only 0.08 to 0.10 EV points over a matched linear control, so it was dropped from the near-term plan (F10, D14).</p>
+<h2 id="twin">5. Does training add anything? Trained against untrained SAEs</h2>
+<p class="lead">For 15 of 16 PTM types, the best latent of a trained SAE beats the best latent of the same SAE with random weights. The clearest case is N-glycosylation; for most lysine modifications the gain is small.</p>
+<p><b>Worked example.</b> Take all asparagines in validation and one latent. Rank the asparagines by how strongly the latent fires and walk down the list: if the real N-glycosylation sites sit near the top, the latent tracks the modification. <b>Average precision (AP)</b> summarises this: near 1 when the real sites are at the top, close to the share of real sites (here 0.05) when the order is random. We take the best of the 10,240 latents for each PTM type.</p>
+<p>A trained SAE could look good just because high-dimensional random directions often line up with something. So every trained run is paired with an <b>untrained twin</b>: the same architecture with random weights and the same data-based starting bias, scored by the same code. For N-glycosylation the best trained latent has AP 0.70 and the best latent of its twin 0.10; the best single raw ESM-2 dimension reaches 0.14. The difference between a run and its twin is what training added.</p>
+
+<figure>
+<figcaption class="t">Best single latent per PTM type: trained SAE, untrained twin, and best raw ESM-2 dimension (TopK, width 10,240, k = 64)</figcaption>
+<div class="legend"><span><i style="background:var(--s1)"></i>Trained SAE</span><span><i style="background:var(--s4)"></i>Untrained twin</span><span><i style="background:var(--s3)"></i>Best raw dimension</span></div>
+<div id="twinchart"></div>
+<figcaption class="c">Source: <code>runs/kaggle_w10240_seed1/diagnosis/checkpoint_analysis.json</code> (F28), all 745,559 validation tokens. Rows sorted by trained minus twin. The second TopK seed is shown; the k = 256 run and the BatchTopK pair (F29) give the same picture (trained beats the twin for 15 of 16 types in both TopK runs, and for 15 and 14 of 16 in the BatchTopK pair).</figcaption>
+</figure>
+
+<ul>
+<li><b>Hypothesis H-E2 (set in advance) holds:</b> in both TopK runs and both BatchTopK runs the trained best latent beats its twin for more than half of the PTM types. The one exception in both TopK runs is beta-hydroxybutyrylation, a very small class (229 validation sites).</li>
+<li><b>Averages:</b> best-latent AP is 0.15 for the trained SAE, 0.08 to 0.09 for its twin and 0.09 for the best raw dimension. Against the raw dimension the trained latent is ahead for 15 of 16 types at k = 64 (the exception is lysine ubiquitination, 0.244 against 0.253), but for most lysine types by a small margin (acetylation 0.129 against 0.120).</li>
+<li><b>Largest gains:</b> N-glycosylation (0.70 against 0.10), arginine methylation (0.18 against 0.05 to 0.10) and, by a factor of two, glycation and O-glycosylation. N-glycosylation follows a local sequence motif, so a latent that reads that motif is expected.</li>
+<li><b>Twins are nearly empty reconstructors</b> (EV 0.24 at k = 64, below zero at k = 256), so their latents are close to random directions, which is the intended control.</li>
+</ul>
+<p class="caveat"><b>Caveat.</b> This is a direction test, not a statistical one: there is no permutation null and one twin per run. AP here counts every other residue of the stratum as a negative, whereas the probe in section 4 uses only unlabelled residues, so AP values here must not be compared in absolute terms with section 4. The partner's pipeline, which adds nulls, confound checks and a causal test, is the full evaluation and has not yet been run on our SAEs.</p>
+
+<!-- ============ 6 ============ -->
+<h2 id="next">6. What this means and what comes next</h2>
+<p class="lead">The baseline works and the information is there; training adds real but modest PTM structure to single latents. The open question is whether a structured SAE concentrates it better.</p>
+<p>Earlier checkpoint analysis (3,000-step runs, exploratory) pointed at selectivity as the weak spot, and the partner's evaluation of public SAEs reached the same conclusion: few latents are specific to any PTM (F15). The converged runs agree in direction: the best single latent is usually only slightly ahead of the best raw dimension, with N-glycosylation and arginine methylation as exceptions. A pairwise "PolySAE" crosstalk term added only 0.08 to 0.10 EV points over a matched linear control, so it was dropped from the near-term plan (F10, D14).</p>
+
+<h3>The next design: a stratified modular SAE</h3>
+<p>Instead of one dictionary for every residue, give each chemical stratum its own head. A token is routed by its amino acid to its own head, so inside the lysine head every token is a lysine and no latent can be a lysine detector; the head can only learn how lysines differ from each other, which is what separates a modified from an unmodified lysine. Decisions taken (D26): hard routing by amino acid into heads for K, S/T, N, Y, R and one head for all other amino acids; the total width stays 10,240; heads only, with no shared dictionary at first; the active-latent budget k = 64 and 256 is matched automatically, because only the token's own head fires. The width split between heads is decided by a cheap sweep at width 4,096 (proportional to token counts, equal shares, and square-root shares). Two risks are known in advance: rare heads have little data (about 145,000 to 295,000 training tokens for K, N and Y), and features shared across residues are learned again in every head, which may lower explained variance.</p>
 
 <table>
 <tr><th>Next step</th><th>Question it answers</th><th>Status</th></tr>
-<tr><td>Trained-vs-random SAE control, scored per PTM type</td><td>Does training add PTM-relevant structure beyond what a random dictionary gives?</td><td>Planned, needs the converged baselines (now available)</td></tr>
-<tr><td>Sequence-window SAE (input: local sequence only, no ESM-2)</td><td>Do SAE latents on ESM-2 find anything a sequence-only SAE cannot?</td><td>Idea only, decide after the window baseline (now done)</td></tr>
-<tr><td>Stratified modular SAE (heads per K, S/T, N, Y), compared with a monolithic SAE of equal width and L0</td><td>Does chemical partitioning improve within-stratum selectivity without residue collapse?</td><td>Planned, not built</td></tr>
-<tr><td>Score the models on the partner's held-out set, once</td><td>The headline numbers</td><td>Not yet touched, by design</td></tr>
+<tr><td>Trained-vs-random SAE control, scored per PTM type</td><td>Does training add PTM-relevant structure beyond what a random dictionary gives?</td><td>Done at width 10,240 (section 5); width 4,096 not yet scored</td></tr>
+<tr><td>BatchTopK at the base width</td><td>Does the partner's sparsity rule change anything that matters?</td><td>Done (section 3): small reconstruction gain, same PTM signal</td></tr>
+<tr><td>Stratified modular SAE (heads per K, S/T, N, Y, R, other), compared with a monolithic SAE of equal width and L0</td><td>Does chemical partitioning improve within-stratum selectivity?</td><td>Design chosen; width-split sweep and the build are next, not started</td></tr>
+<tr><td>Probe on SAE latents instead of raw activations</td><td>How much of the probe's PTM information does the SAE keep, and in how many latents?</td><td>Proposed; checkpoints already exist</td></tr>
+<tr><td>Sequence-window SAE (input: local sequence only, no ESM-2)</td><td>Do SAE latents on ESM-2 find anything a sequence-only SAE cannot?</td><td>Idea only</td></tr>
+<tr><td>Score the models with the partner's pipeline and on their held-out set</td><td>The headline numbers</td><td>Not yet touched, by design; input format and the masked-input question still to be settled with the partner</td></tr>
 </table>
+<p class="note"><b>Under discussion, not decided.</b> (1) Whether to frame the thesis as a ladder of readouts: window baseline, best raw dimension, linear probe (the ceiling), best single latent, probe on latents, then the modular SAE; and whether to state the claim in three layers (encoded beyond local sequence; recoverable by an SAE; organised by structure). (2) The partner trains on activations from sequences with 15% of residues hidden, whereas we use complete sequences. A small bridge check (two or three designs trained and scored on both paths) would show whether our conclusions depend on the choice; the hypothesis to test is that the design ranking is the same on both.</p>
 
 <h2 id="caveats">Caveats and open questions</h2>
 <ul>
 <li><b>Held-out set not yet used.</b> Everything above is on discovery validation, which is one family-heavy sample (a single olfactory-receptor-like cluster is 17.9% of old validation tokens; F4, kept on purpose, D13).</li>
 <li><b>Comparison of training lengths.</b> The filter-pair runs are 3,000 steps; the baseline runs are 24,000. The values are comparable only within each set.</li>
-<li><b>Single seed in places.</b> Width 10,240 has one seed; width 4,096 has two. Seed noise earlier measured as about 1.0 point for EV and collapse at 3,000 steps, so differences below 2 points should not be read as real.</li>
+<li><b>Seeds.</b> TopK has two seeds at both widths, but only one TopK seed per width was scored per PTM type, and BatchTopK has one seed. Seed noise was earlier measured as about 1.0 point for EV and collapse at 3,000 steps, so differences below 2 points should not be read as real; the BatchTopK collapse difference at k = 256 (1.8 points lower) is inside that margin.</li>
+<li><b>Trained-against-untrained is a direction test.</b> One twin per run, no permutation null; per-PTM AP values come from a different negative set than the probe (section 5).</li>
 <li><b>Collapse measures disagree by about 40x</b> (top-10 rule versus firing-based). Which one is the primary measure is not yet confirmed (D12).</li>
 <li><b>Probe ceiling is single-fold</b> and its negatives include unlabelled true positives.</li>
 <li><b>Layer 24 was chosen for availability and comparability</b> with public baselines, not from per-layer evidence for PTMs (F17); a layer sweep is planned.</li>
 <li><b>Training data are human only.</b> A starvation test (25, 50, 100% of training proteins) is planned (D16). ESM-2 has also seen all these proteins during pretraining; CD-HIT at 40% misses remote homologs.</li>
-<li><b>Training differs from the partner's</b> (masked live forward pass, larger pool), so absolute reconstruction numbers are not comparable with theirs (F14).</li>
+<li><b>Training differs from the partner's</b> (masked live forward pass with 15% of residues hidden, larger pool), so absolute reconstruction numbers are not comparable with theirs (F14). Whether this changes our conclusions is untested (bridge check proposed, section 6).</li>
 </ul>
 </main>
 
@@ -237,11 +276,21 @@ var COLLAPSE={
  "w4096_k256":[18.02,17.11,17.55,17.46,17.50,17.50],
  "w4096_k256_s1":[18.77,17.77,17.41,17.11,17.46,16.82],
  "w10240_k64":[16.00,14.35,13.83,13.93,13.51,13.37],
- "w10240_k256":[17.42,17.04,16.70,16.67,16.27,16.69]
+ "w10240_k256":[17.42,17.04,16.70,16.67,16.27,16.69],
+ "w10240_k64_s1":[15.69,14.42,13.92,13.52,13.46,13.18],
+ "w10240_k256_s1":[17.81,16.70,16.66,16.39,16.71,16.73]
 };
+var TWIN=[ /* type, trained best-latent AP, untrained twin, best raw dimension (TopK 10,240, k=64, second seed) */
+["K 2-hydroxyisobutyrylation",0.047,0.024,0.030],["K acetylation",0.129,0.102,0.120],["K beta-hydroxybutyrylation",0.026,0.033,0.025],
+["K crotonylation",0.065,0.037,0.038],["K glycation",0.047,0.017,0.018],["K malonylation",0.030,0.021,0.020],
+["K methylation",0.028,0.019,0.019],["K succinylation",0.039,0.020,0.024],["K sumoylation",0.146,0.106,0.111],
+["K ubiquitination",0.244,0.224,0.253],["ST O-GlcNAcylation",0.034,0.014,0.015],["ST O-glycosylation",0.048,0.020,0.020],
+["ST phosphorylation",0.402,0.279,0.322],["N N-glycosylation",0.700,0.101,0.136],["Y phosphorylation",0.237,0.204,0.229],
+["R methylation",0.175,0.098,0.086]
+];
 var EV={ /* final val explained variance, step 24000, percent */
  w4096_k64:[65.11,64.95], w4096_k256:[77.57,77.55],
- w10240_k64:[70.06], w10240_k256:[79.98]
+ w10240_k64:[70.06,70.11], w10240_k256:[79.98,79.97]
 };
 var PROBE=[ /* type, stratum, probe, window, best single dim */
 ["2-hydroxyisobutyrylation","K",0.880,0.772,0.668],["acetylation","K",0.800,0.698,0.588],
@@ -261,8 +310,8 @@ var PROBE=[ /* type, stratum, probe, window, best single dim */
  [0,25,50,75,100].forEach(function(v){el("line",{x1:L,x2:W-R,y1:y(v),y2:y(v),class:"gl"},s);el("text",{x:L-8,y:y(v)+4,"text-anchor":"end","font-size":12,class:"m"},s,v+"%");});
  el("line",{x1:L,x2:W-R,y1:y(85),y2:y(85),stroke:"var(--ink2)","stroke-dasharray":"3 4","stroke-width":1.2},s);
  el("text",{x:W-R,y:y(85)-5,"text-anchor":"end","font-size":12,class:"m"},s,"85% target");
- var groups=[["Width 4,096",[["k = 64",65.03,"s1"],["k = 256",77.56,"s2"]]],["Width 10,240",[["k = 64",70.06,"s1"],["k = 256",79.98,"s2"]]]];
- var gw=(W-L-R)/2,bw=70;
+ var groups=[["TopK, width 4,096",[["k = 64",65.03,"s1"],["k = 256",77.56,"s2"]]],["TopK, width 10,240",[["k = 64",70.09,"s1"],["k = 256",79.98,"s2"]]],["BatchTopK, width 10,240",[["k = 64",70.60,"s1"],["k = 256",80.89,"s2"]]]];
+ var gw=(W-L-R)/3,bw=62;
  groups.forEach(function(g,gi){
   var cx=L+gw*gi+gw/2;
   g[1].forEach(function(b,bi){
@@ -274,7 +323,7 @@ var PROBE=[ /* type, stratum, probe, window, best single dim */
   el("text",{x:cx,y:H-14,"text-anchor":"middle","font-size":14,"font-weight":600},s,g[0]);
  });
  el("line",{x1:L,x2:W-R,y1:y(0),y2:y(0),class:"ax"},s);
- el("title",{},s,"Explained variance: 65.1, 77.6 at width 4096; 70.1, 80.0 at width 10240");
+ el("title",{},s,"Explained variance: TopK 65.0, 77.6 at width 4096; TopK 70.1, 80.0 at width 10240; BatchTopK 70.6, 80.9 at width 10240");
 })();
 
 /* ---------- collapse over steps: lines ---------- */
@@ -289,9 +338,9 @@ var PROBE=[ /* type, stratum, probe, window, best single dim */
  el("line",{x1:L,x2:W-R,y1:y(ymin),y2:y(ymin),class:"ax"},s);
  var defs=[
   ["w4096_k256","var(--s2)",0,3,"k256, w4,096"],["w4096_k256_s1","var(--s2)",0,1.2,null],
-  ["w10240_k256","var(--s2)",1,3,"k256, w10,240"],
+  ["w10240_k256","var(--s2)",1,3,"k256, w10,240"],["w10240_k256_s1","var(--s2)",1,1.2,null],
   ["w4096_k64","var(--s1)",0,3,"k64, w4,096"],["w4096_k64_s1","var(--s1)",0,1.2,null],
-  ["w10240_k64","var(--s1)",1,3,"k64, w10,240"]
+  ["w10240_k64","var(--s1)",1,3,"k64, w10,240"],["w10240_k64_s1","var(--s1)",1,1.2,null]
  ];
  defs.forEach(function(d){
   var v=COLLAPSE[d[0]],pts=v.map(function(a,i){return x(STEPS[i])+","+y(a);}).join(" ");
@@ -323,6 +372,26 @@ var PROBE=[ /* type, stratum, probe, window, best single dim */
    el("title",{},b,r[0]+" "+names[j]+": "+r[k].toFixed(3));
    if(j<2)el("text",{x:x(r[k])+5,y:by+8,"font-size":10.5,class:"m"},s,r[k].toFixed(2));
    else el("text",{x:x(r[k])+5,y:by+8,"font-size":10.5,class:"m"},s,r[k].toFixed(2));
+  });
+ });
+})();
+
+/* ---------- trained vs untrained twin vs best raw dimension: grouped horizontal bars ---------- */
+(function(){
+ var rows=TWIN.slice().sort(function(a,b){return (b[1]-b[2])-(a[1]-a[2]);});
+ var rowH=44,L=190,R=50,T=24,W=760,H=T+rows.length*rowH+34,s=svg("twinchart",W,H,"Grouped bars of best-latent average precision for trained SAE, untrained twin and best raw dimension per PTM type");
+ var x=function(v){return L+(W-L-R)*v/0.75;};
+ [0,0.25,0.5,0.75].forEach(function(v){el("line",{x1:x(v),x2:x(v),y1:T-6,y2:H-30,class:"gl"},s);el("text",{x:x(v),y:H-12,"text-anchor":"middle","font-size":12,class:"m"},s,v.toFixed(2));});
+ el("text",{x:(L+W-R)/2,y:T-10,"text-anchor":"middle","font-size":12,class:"m"},s,"Average precision of the best single latent (higher is better)");
+ var cols=["var(--s1)","var(--s4)","var(--s3)"],names=["trained SAE","untrained twin","best raw dimension"];
+ rows.forEach(function(r,i){
+  var y0=T+i*rowH;
+  el("text",{x:L-8,y:y0+rowH/2+4,"text-anchor":"end","font-size":13},s,r[0]);
+  [1,2,3].forEach(function(k,j){
+   var by=y0+4+j*11,w=x(r[k])-x(0);
+   var b=el("rect",{x:x(0),y:by,width:Math.max(w,1),height:9,rx:2,fill:cols[j]},s);
+   el("title",{},b,r[0]+" "+names[j]+": "+r[k].toFixed(3));
+   el("text",{x:x(r[k])+5,y:by+8,"font-size":10.5,class:"m"},s,r[k].toFixed(2));
   });
  });
 })();
