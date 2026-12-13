@@ -65,8 +65,9 @@ MODEL_BY_TYPE = {cls.config_class.model_type: cls for cls in MODEL_CLASS_BY_TYPE
 def ap_and_best_f1(scores: torch.Tensor, positive: torch.Tensor, chunk: int = 256) -> tuple[torch.Tensor, torch.Tensor]:
     """Average precision and best F1 of each column of `scores` (n, L) as a ranking of the `positive` rows (n,).
     Ties are broken at random, so a mostly-zero latent is not rewarded for the order its zeros happen to be in."""
+    positive = positive.to(scores.device)
     n_positive = positive.sum().item()
-    ranks = torch.arange(1, len(scores) + 1, dtype=torch.float32)[:, None]
+    ranks = torch.arange(1, len(scores) + 1, dtype=torch.float32, device=scores.device)[:, None]
     averages, f1s = [], []
     for start in range(0, scores.shape[1], chunk):
         block = scores[:, start : start + chunk].float()
@@ -210,7 +211,7 @@ def main() -> None:
         keys = [key for key in positives if key[0] == stratum]
         if not keys:
             continue
-        stratum_x = x[stratum_rows[stratum]].float()
+        stratum_x = x[stratum_rows[stratum]].float().to(device)
         for key in keys:
             flags = positive_flags(stratum, positives[key])
             raw_ap[key] = max(ap_and_best_f1(stratum_x, flags)[0].max().item(), ap_and_best_f1(-stratum_x, flags)[0].max().item())
@@ -279,7 +280,7 @@ def main() -> None:
                 continue
             rows_in_stratum = stratum_rows[stratum]
             with torch.no_grad():
-                matrix = torch.cat([model(x[rows_in_stratum[s : s + CHUNK]].float().to(device)).latents.cpu().half() for s in range(0, len(rows_in_stratum), CHUNK)])
+                matrix = torch.cat([model(x[rows_in_stratum[s : s + CHUNK]].float().to(device)).latents.half() for s in range(0, len(rows_in_stratum), CHUNK)])
             for key in keys:
                 flags = positive_flags(stratum, positives[key])
                 ap, f1 = ap_and_best_f1(matrix, flags)

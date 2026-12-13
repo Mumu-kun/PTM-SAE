@@ -30,7 +30,7 @@ from ptm_sae.runtime import SECRETS_FILE_NAME
 
 SECRETS_DATASET_SLUG = "ptm-sae-secrets"
 SECRET_NAMES = ("GH_TOKEN", "HF_TOKEN", "WANDB_API_KEY")
-RESULT_FILES = r"(state\.json|benchmark\.json|metrics\.jsonl|\.log)$"  # what analysis reads; checkpoints and the data cache are GBs
+RESULT_FILES = r"(state\.json|benchmark\.json|metrics\.jsonl|checkpoint_analysis\.json|\.log)$"  # what analysis reads; checkpoints and the data cache are GBs
 
 
 def _set_default(cells: list[dict], name: str, value: str) -> int:
