@@ -239,6 +239,12 @@ def main() -> None:
         else:
             model = model_class.from_pretrained(run_dir / "latest")
         model = model.to(device).eval()
+        if untrained and hasattr(model, "running_threshold"):
+            # BatchTopK only learns its eval-time cutoff while training; at zero the twin would fire on about half its latents.
+            # Give it the cutoff that leaves k active latents per token on a data sample, like the trained model's budget.
+            sample = x[torch.randperm(n)[:5_000]].float().to(device)
+            with torch.no_grad():
+                model.running_threshold.copy_(torch.topk(torch.relu(model.encode_pre_activation(sample)).flatten(), len(sample) * model.k).values[-1])
         d_hidden = model.W_dec.shape[0]
         print(f"\n{name}: width {d_hidden}", flush=True)
 
@@ -293,7 +299,7 @@ def main() -> None:
             del matrix
         del model
         gc.collect()
-        report["runs"][name] = {"width": d_hidden, "alive_fraction": alive.float().mean().item(), "explained_variance": explained_variance, "firing_collapse": firing, "firing_collapse_without_largest_cluster": firing_without_giant, "decoder_alignment": alignment, "ptm_selectivity": ptm}
+        report["runs"][name] = {"width": d_hidden, "mean_active_latents": fires["all"].sum().item() / n, "alive_fraction": alive.float().mean().item(), "explained_variance": explained_variance, "firing_collapse": firing, "firing_collapse_without_largest_cluster": firing_without_giant, "decoder_alignment": alignment, "ptm_selectivity": ptm}
         print("explained variance:", json.dumps(explained_variance))
         print("firing collapse:", json.dumps(firing))
         print("firing collapse without the largest cluster:", json.dumps(firing_without_giant))

@@ -1,0 +1,31 @@
+# BatchTopK at the base width (decision D25), on the rebuilt data and with the partner's exclusion rule, same settings as the TopK
+# runs in sweeps/topk_baseline_long.yaml and sweeps/topk_w10240_seed1.yaml. BatchTopK is the partner's own SAE type (their in-house
+# B1 SAEs): this is the cheapest comparison with their published and in-house dictionaries and the first step past plain TopK.
+# Run on Kaggle because the lab box was down; the notebook then scores the two checkpoints and an untrained twin of each with
+# scripts/analyze_checkpoints.py (the twin gets the cutoff that leaves k active latents per token, as BatchTopK has none before training).
+#
+# Reference (TopK, width 10,240, seeds 0 and 1, EV and collapse on the unfiltered discovery_val, collapse = residue_dominance/collapse_rate_alive):
+#   k = 64   EV 70.1 / 70.1   collapse 13.4 / 13.2        k = 256   EV 80.0 / 80.0   collapse 16.7 / 16.7
+#
+# Hypotheses, fixed before any result:
+#   H-G1  the budget is spent as intended     the mean number of active latents per token at eval time (scoring script, `mean_active_latents`)
+#                                             is within 10% of k in both runs; if not, the EV comparison with TopK is not like for like and
+#                                             the other hypotheses are read with that caveat
+#   H-G2  BatchTopK reconstructs better       val EV above the TopK seed mean by at least 0.5 points at both k; refuted otherwise (the batch
+#                                             budget then buys nothing at this width and data size)
+#   H-G3  the sparsity rule is not the lever  collapse within 2.0 points of the TopK seed mean at both k (seed noise is about 1.0 point);
+#                                             refuted if it moves by more than that in either direction
+#   H-G4  training adds PTM information       in both runs, the best single latent of the trained SAE has a higher average precision than the
+#                                             best latent of its untrained twin for more than half of the PTM types scored (as H-E2)
+# H-G2 to H-G4 are direction tests; the size of each gap, and the comparison with the linear-probe ceiling, are reported as measured.
+#
+# Kaggle: PTM_SAE_SWEEP_SPEC=sweeps/batchtopk_w10240.yaml PTM_SAE_ANALYSIS=1 PTM_SAE_BENCHMARK=0 (see scripts/kaggle_run.py push).
+
+base_config: configs/train_batchtopk_baseline.yaml
+group: batchtopk_w10240
+tags: [ablation-phase2, batchtopk, base-width]
+max_parallel: 2
+
+runs:
+  - {name: bt_w10240_k64,  set: &long {d_hidden: 10240, k: 64, seed: 0, learning_rate: 0.0004, total_steps: 24000, eval_interval_steps: 1000, enable_collapse_check: true, enable_residue_dominance_check: true, collapse_check_interval_steps: 4000, train_eval_tokens: 100000, train_exclusions: [partner_related]}}
+  - {name: bt_w10240_k256, set: {<<: *long, k: 256}}
