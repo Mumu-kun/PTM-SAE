@@ -316,6 +316,20 @@ def test_canary_read_spec_is_the_k_probe_with_canaries_on_and_two_extra_seeds_at
     assert all(o["collapse_check_interval_steps"] == 1000 and o["total_steps"] == 3000 and o["train_eval_tokens"] == 100000 for o in runs.values())
 
 
+def test_seed_source_spec_crosses_init_and_data_order_and_repeats_the_base_as_a_control():
+    """sweeps/seed_source_split.yaml: init_seed against seed at the canary settings (width 4,096, k = 128), plus an exact repeat of
+    the base run, which is what makes its pairs separable by what differs."""
+    spec = yaml.safe_load((SWEEPS / "seed_source_split.yaml").read_text(encoding="utf-8"))
+
+    runs = {r.name: r.overrides for r in sweep.expand_runs(spec)}
+
+    assert {name: (o["init_seed"], o["seed"]) for name, o in runs.items()} == {"i0_o0": (0, 0), "i0_o1": (0, 1), "i1_o0": (1, 0), "i1_o1": (1, 1), "i0_o0_repeat": (0, 0)}
+    assert runs["i0_o0"] == runs["i0_o0_repeat"]
+    varying = {"seed", "init_seed"}
+    assert len({tuple(sorted((k, str(v)) for k, v in o.items() if k not in varying)) for o in runs.values()}) == 1
+    assert runs["i0_o0"]["d_hidden"] == 4096 and runs["i0_o0"]["k"] == 128 and runs["i0_o0"]["total_steps"] == 24000  # the converged regime, not the 3,000-step canary
+
+
 def test_width10240_spec_is_the_canary_read_at_the_larger_width_with_a_seed_pair_at_k256():
     """Stage 0.8 (sweeps/topk_width10240.yaml): the capacity-matched control, same recipe as the canary read at width 10,240."""
     spec = yaml.safe_load((SWEEPS / "topk_width10240.yaml").read_text(encoding="utf-8"))

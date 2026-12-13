@@ -63,7 +63,11 @@ class SAETrainingConfig(BaseModel):
     grad_clip_norm: float | None = None  # only needed at large scale (Gao et al., 2024)
     batch_size: int = 4096
     dtype: Literal["fp32", "bf16"] = "fp32"
-    seed: int = 0
+    seed: int = 0  # the order of the training data (shard and row shuffling)
+    # Seeds the starting weights: torch's global RNG just before the model is built, and the sample that sets b_dec and the
+    # activation scale. None leaves the init to a fresh random draw per run, so the run cannot be reproduced; `seed` alone
+    # never fixed it. Used to tell init-driven from data-order-driven disagreement between runs (sweeps/seed_source_split.yaml).
+    init_seed: int | None = None
 
     # Dead-latent census (token-windowed, not step-windowed — robust to batch size changes)
     dead_latent_window_tokens: int = 500_000

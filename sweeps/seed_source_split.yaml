@@ -1,0 +1,48 @@
+# PARKED 12-14 (journal O26(e)): not queued for a run. Decided by the user: when it runs, it runs at the longer regime (24,000 steps,
+# the converged-baseline recipe), because at 3,000 steps the starting weights probably still dominate and the result would not transfer
+# to the converged runs we report. Cost then is about eight times the 3,000-step figure below: box only, not the Kaggle quota.
+#
+# Which source of randomness makes two SAE runs disagree: the starting weights (init_seed) or the order of the training data (seed)?
+# Until now `seed` only shuffled the data and nothing seeded the init (journal O26(e)), so the three canary "seeds" differed in both and
+# F9 / F31 cannot say which one scrambles the dictionary. Width 4,096, k = 128 and the learning rate of the k = 128 canary, but 24,000
+# steps with the evaluation cadence of sweeps/topk_baseline_long.yaml. F31 (about 10% of latents with an activation correlation of at
+# least 0.7) was measured at 3,000 steps on the old split, so it is a reference for the order of magnitude, not a number to reproduce:
+# training to convergence may well raise it. The 2-point bar below comes from the 3,000-step spread and should be re-estimated from the
+# repeat control and the converged seed pair at width 10,240.
+#
+# Runs (i = init_seed, o = data-order seed). Pairs to compare, by what differs:
+#   control        i0_o0 against i0_o0_repeat          nothing (the run repeated: is it reproducible on a GPU at all?)
+#   order only     i0_o0 / i0_o1 and i1_o0 / i1_o1     data order
+#   init only      i0_o0 / i1_o0 and i0_o1 / i1_o1     starting weights
+#   both           i0_o0 / i1_o1 and i0_o1 / i1_o0     both (what the canary seeds did)
+# Score with scripts/analyze_checkpoints.py --seed-group i0_o0,i0_o1,i1_o0,i1_o1,i0_o0_repeat --activation-match (all ten pairs).
+#
+# Hypotheses, fixed before any result. R = share of one run's latents whose best activation correlation with a latent of the other run
+# is at least 0.7, averaged over both directions and over the two pairs of a row (decoder cosine at 0.7 is read beside it, not instead):
+#   H-S0  the control reproduces      R(control) is at least 90%; refuted otherwise (GPU nondeterminism alone scrambles a run, so every
+#                                     other row is compared against that floor, not against 100%)
+#   H-S1  the init drives it          R(init only) is more than 2 points below R(order only) and within 2 points of R(both)
+#   H-S2  the data order drives it    R(order only) is more than 2 points below R(init only) and within 2 points of R(both)
+#   H-S3  either one alone scrambles  R(order only) and R(init only) are both within 2 points of R(both)
+# (2 points is the bar used for the seed range elsewhere; the six canary directions spread by 0.6 points.) If H-S1 holds, a fixed init
+# makes dictionaries reproducible but says nothing about the features being real; if H-S2 holds, longer training or a smaller final
+# learning rate may be the lever; if H-S3 holds, the dictionary is path-dependent in both and the catalog has to rest on features that
+# recur (F31: the strong motif-tied PTM latents do).
+#
+# Cost: five runs of 24,000 steps, about eight times a 3,000-step run (those took about 1,550 s each with four at a time on Kaggle), so
+# well over 10,000 s of wall time: run it on the box (`exec --tmux NAME --ram 40`, `--set gpu_memory_fraction=0.2`, sweeps/README.md),
+# not on the Kaggle weekly quota.
+#   uv run python -m ptm_sae.training.sweep --spec sweeps/seed_source_split.yaml
+#   Kaggle: PTM_SAE_SWEEP_SPEC=sweeps/seed_source_split.yaml PTM_SAE_BENCHMARK=0 (scripts/kaggle_run.py push), then the scoring above.
+
+base_config: configs/train_topk_baseline.yaml
+group: seed_source_split
+tags: [ablation-phase2, seed-source]
+max_parallel: 4
+
+runs:
+  - {name: i0_o0,        set: &base {d_hidden: 4096, k: 128, seed: 0, init_seed: 0, learning_rate: 0.0004, total_steps: 24000, eval_interval_steps: 1000, enable_collapse_check: true, enable_residue_dominance_check: true, collapse_check_interval_steps: 4000, train_eval_tokens: 100000, train_exclusions: [partner_related]}}
+  - {name: i0_o1,        set: {<<: *base, seed: 1}}
+  - {name: i1_o0,        set: {<<: *base, init_seed: 1}}
+  - {name: i1_o1,        set: {<<: *base, init_seed: 1, seed: 1}}
+  - {name: i0_o0_repeat, set: *base}

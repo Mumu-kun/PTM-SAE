@@ -635,6 +635,29 @@ def test_resume_from_continues_step_count_and_optimizer_state(tmp_path):
     assert final_state["step"] == 6
 
 
+def test_init_seed_fixes_the_starting_weights_while_seed_only_orders_the_data(tmp_path):
+    """One-step runs at a vanishing learning rate, so the saved decoder is the starting one: the same init_seed gives the same
+    decoder under any data-order seed, another init_seed gives another decoder."""
+    cache_dir, corpus_dir = _write_fixture(tmp_path)
+
+    def decoder_after_one_step(name: str, **seeds) -> torch.Tensor:
+        config = SAETrainingConfig(
+            sae_type="topk", d_in=HIDDEN_DIM, d_hidden=16, k=4, total_steps=1, learning_rate=1e-9, batch_size=8,
+            eval_interval_steps=1, checkpoint_dir=str(tmp_path / name), cache_dir=str(cache_dir),
+            partition_folders=False, remote_repo_id=None, remote_corpus_repo_id=None, remote_subpath=None,
+            corpus_dir=str(corpus_dir), dead_latent_window_tokens=1000, **seeds,
+        )
+        run_sae_training(config)
+        return safetensors.torch.load_file(tmp_path / name / "latest" / "model.safetensors")["W_dec"]
+
+    base = decoder_after_one_step("base", init_seed=7, seed=0)
+    other_order = decoder_after_one_step("other_order", init_seed=7, seed=1)
+    other_init = decoder_after_one_step("other_init", init_seed=8, seed=0)
+
+    assert torch.allclose(base, other_order, atol=1e-5)
+    assert not torch.allclose(base, other_init, atol=1e-3)
+
+
 def test_gated_training_loop_runs_and_checkpoints(tmp_path):
     """Verify the Gated SAE training loop (3-term loss: MSE + L1(gate) + frozen-decoder aux)
     runs end to end."""

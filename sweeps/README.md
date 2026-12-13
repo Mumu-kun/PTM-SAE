@@ -11,6 +11,7 @@ A spec names a base training config plus a list of runs (`uv run python -m ptm_s
 | `topk_width10240.yaml` | Capacity control: width 10,240 (stage 0.8) | old split (Kaggle) | journal, finding on the width-10,240 control |
 | `topk_filter_pair.yaml` | What does the partner's exclusion filter cost? | rebuilt split, flat pool (box) | journal, finding on the paired filter run |
 | `topk_baseline_long.yaml` | Converged TopK baselines, 24,000 steps | rebuilt split, flat pool (box) | journal, once finished |
+| `seed_source_split.yaml` | Does the init or the data order make two runs disagree? (five runs, `init_seed` against `seed`) | rebuilt split, flat pool; PARKED (24,000 steps, box only) | journal O26(e), once finished |
 
 **Data defaults changed on 2026-12-11.** The base training configs now read the rebuilt split and the flat pool (`layer_24_flat_v2`, `corpus_v2`). The four older specs ran on the old split; re-running them as they are reproduces new-data results, not the old numbers. To reproduce an old run, add:
 

@@ -445,6 +445,8 @@ def run_sae_training(
         model = MODEL_CLASS_BY_TYPE[config.sae_type].from_pretrained(resume_latest_dir).to(device)
         resume_state = _load_resume_state(resume_latest_dir, device)
     else:
+        if config.init_seed is not None:
+            torch.manual_seed(config.init_seed)
         model = _build_model(config).to(device)
 
         # Seed b_dec from real activations (geometric median, robust to per-protein outlier
@@ -463,7 +465,7 @@ def run_sae_training(
             max_cached_shards=config.max_cached_shards,
             num_workers=0,
             shuffle=True,
-            seed=config.seed,
+            seed=config.seed if config.init_seed is None else config.init_seed,  # the bias sample is part of the init
             partition_folders=config.partition_folders,
             min_coverage=config.min_partition_coverage,
             exclusions=config.train_exclusions,
