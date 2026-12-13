@@ -45,6 +45,22 @@ def test_ap_ties_are_broken_at_random_so_an_all_zero_latent_scores_the_base_rate
     assert ap[0] == pytest.approx(0.1, abs=0.03)
 
 
+def test_excluded_rows_change_the_score_exactly_as_deleting_them_would(analyze):
+    torch.manual_seed(0)
+    positive = torch.zeros(600, dtype=torch.bool)
+    positive[:60] = True
+    other_types = torch.zeros(600, dtype=torch.bool)
+    other_types[torch.randperm(540)[:200] + 60] = True  # rows of another PTM type: negatives for one score, absent for the other
+    scores = torch.randn(600, 3) + 2.0 * positive.float()[:, None] * torch.tensor([0.0, 1.0, 2.0])  # includes negative scores, as raw dimensions do
+
+    excluded_ap, excluded_f1 = analyze.ap_and_best_f1(scores, positive, exclude=other_types)
+    deleted_ap, deleted_f1 = analyze.ap_and_best_f1(scores[~other_types], positive[~other_types])
+    kept_ap, _ = analyze.ap_and_best_f1(scores, positive)
+
+    assert torch.allclose(excluded_ap, deleted_ap, atol=1e-4) and torch.allclose(excluded_f1, deleted_f1, atol=1e-4)
+    assert not torch.allclose(excluded_ap, kept_ap, atol=1e-3)  # the exclusion does something
+
+
 def test_seed_match_fraction_is_one_for_identical_dictionaries_and_low_for_random_ones(analyze):
     torch.manual_seed(0)
     decoder = torch.randn(200, 64)

@@ -13,8 +13,10 @@ For every run folder under --runs-dir that holds `latest/` (a `save_pretrained` 
                         against random directions
     PTM selectivity     per (stratum, PTM type): the best single latent's average precision (AP) and best F1 over residues of
                         that stratum, against the positive rate and against the best single raw activation dimension.
-                        EXPLORATORY: no permutation null, no ambiguity masks, every unlabelled residue of the stratum is a
-                        negative; the permutation-null pipeline of Member 2 is the real test
+                        EXPLORATORY: no permutation null, no ambiguity masks; the permutation-null pipeline of Member 2 is the
+                        real test. Two negative sets: every other residue of the stratum (`best_latent_ap`, includes residues
+                        that carry a different PTM type), and only residues with no label of any type
+                        (`best_latent_ap_unlabelled`), the set scripts/linear_probe.py uses, so the two are comparable
     seed stability      with --seed-group a,b,c: how many latents of one run have a decoder direction matched (cosine >= 0.7 /
                         0.9) in another run that differs only by seed, over the latents that fired, against two random
                         dictionaries. With --activation-match also by behaviour: the correlation of every latent's activation
@@ -71,9 +73,11 @@ def forward(model, batch: torch.Tensor, residue_codes: torch.Tensor):
     return model(batch, residue_codes) if isinstance(model, StratifiedTopKSAEModel) else model(batch)
 
 
-def ap_and_best_f1(scores: torch.Tensor, positive: torch.Tensor, chunk: int = 256) -> tuple[torch.Tensor, torch.Tensor]:
+def ap_and_best_f1(scores: torch.Tensor, positive: torch.Tensor, chunk: int = 256, exclude: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """Average precision and best F1 of each column of `scores` (n, L) as a ranking of the `positive` rows (n,).
-    Ties are broken at random, so a mostly-zero latent is not rewarded for the order its zeros happen to be in."""
+    Ties are broken at random, so a mostly-zero latent is not rewarded for the order its zeros happen to be in.
+    Rows flagged in `exclude` (never positive) are left out of the ranking: they sort below every other row, where no positive
+    follows them, so neither the precision at any positive nor the best F1 changes."""
     positive = positive.to(scores.device)
     n_positive = positive.sum().item()
     ranks = torch.arange(1, len(scores) + 1, dtype=torch.float32, device=scores.device)[:, None]
@@ -81,6 +85,8 @@ def ap_and_best_f1(scores: torch.Tensor, positive: torch.Tensor, chunk: int = 25
     for start in range(0, scores.shape[1], chunk):
         block = scores[:, start : start + chunk].float()
         block = block + 1e-7 * torch.rand_like(block)
+        if exclude is not None:
+            block = block.masked_fill(exclude.to(scores.device)[:, None], float("-inf"))
         hits = positive[block.argsort(dim=0, descending=True)].float()
         true_positives = hits.cumsum(0)
         precision = true_positives / ranks
@@ -273,12 +279,20 @@ def main() -> None:
     stratum_mask = {s: torch.isin(codes, torch.tensor([_AA_TO_INDEX[a] for a in CFG.stratum_residues[s]])) for s in STRATA}
     stratum_rows = {s: stratum_mask[s].nonzero().squeeze(1) for s in STRATA}
     local_index = {s: stratum_mask[s].long().cumsum(0) - 1 for s in STRATA}
+    def label_rows(stratum: str, group) -> torch.Tensor:
+        rows = torch.tensor([starts[u][0] + p - 1 for u, p in zip(group.uniprot_id, group.position, strict=True) if u in starts and 1 <= p <= starts[u][1]], dtype=torch.long)
+        return rows[stratum_mask[stratum][rows]] if len(rows) else rows
+
+    stratum_labels = labels[labels.stratum.isin(STRATA)]
     positives: dict[tuple[str, str], torch.Tensor] = {}
-    for (stratum, ptm_type), group in labels[labels.stratum.isin(STRATA)].groupby(["stratum", "type_pooled"]):
-        rows = torch.tensor([starts[u][0] + p - 1 for u, p in zip(group.uniprot_id, group.position, strict=True) if u in starts and 1 <= p <= starts[u][1]])
-        rows = rows[stratum_mask[stratum][rows]] if len(rows) else rows
+    for (stratum, ptm_type), group in stratum_labels.groupby(["stratum", "type_pooled"]):
+        rows = label_rows(stratum, group)
         if len(rows) >= args.min_positives:
             positives[(stratum, ptm_type)] = rows
+    # Rows of each stratum that carry a label of ANY PTM type (including types too rare to score): the probe's negatives are the rest.
+    carries_label = {s: torch.zeros(len(stratum_rows[s]), dtype=torch.bool) for s in STRATA}
+    for stratum, group in stratum_labels.groupby("stratum"):
+        carries_label[stratum][local_index[stratum][label_rows(stratum, group)]] = True
     background = torch.bincount(codes, minlength=NUM_RESIDUE_CLASSES).float()
     background /= background.sum()
     class_means = torch.stack([x[codes == i].float().mean(0) for i in range(NUM_RESIDUE_CLASSES) if (codes == i).any()])
@@ -291,6 +305,7 @@ def main() -> None:
 
     # Raw-dimension baseline: the best single activation dimension (either sign) at each PTM selection, no SAE.
     raw_ap: dict[tuple[str, str], float] = {}
+    raw_ap_unlabelled: dict[tuple[str, str], float] = {}
     for stratum in STRATA:
         keys = [key for key in positives if key[0] == stratum]
         if not keys:
@@ -298,12 +313,14 @@ def main() -> None:
         stratum_x = x[stratum_rows[stratum]].float().to(device)
         for key in keys:
             flags = positive_flags(stratum, positives[key])
+            other_types = carries_label[stratum] & ~flags
             raw_ap[key] = max(ap_and_best_f1(stratum_x, flags)[0].max().item(), ap_and_best_f1(-stratum_x, flags)[0].max().item())
+            raw_ap_unlabelled[key] = max(ap_and_best_f1(stratum_x, flags, exclude=other_types)[0].max().item(), ap_and_best_f1(-stratum_x, flags, exclude=other_types)[0].max().item())
         del stratum_x
 
     # The report is written after every run and an existing one is resumed: a crash (a PC short of memory dies in the
     # allocator) costs one run, not all of them.
-    report: dict = {"tokens": n, "protein_fraction": args.protein_fraction, "raw_best_dimension_ap": {f"{s}/{t}": v for (s, t), v in raw_ap.items()}, "runs": {}}
+    report: dict = {"tokens": n, "protein_fraction": args.protein_fraction, "raw_best_dimension_ap": {f"{s}/{t}": v for (s, t), v in raw_ap.items()}, "raw_best_dimension_ap_unlabelled": {f"{s}/{t}": v for (s, t), v in raw_ap_unlabelled.items()}, "runs": {}}
     if args.out.is_file():
         previous = json.loads(args.out.read_text(encoding="utf-8"))
         if previous.get("protein_fraction") == args.protein_fraction:
@@ -379,10 +396,16 @@ def main() -> None:
                 flags = positive_flags(stratum, positives[key])
                 ap, f1 = ap_and_best_f1(matrix, flags)
                 base_rate = flags.float().mean().item()
+                other_types = carries_label[stratum] & ~flags
+                ap_unlabelled, _ = ap_and_best_f1(matrix, flags, exclude=other_types)
+                base_rate_unlabelled = flags.sum().item() / (len(flags) - other_types.sum().item())
                 ptm[f"{key[0]}/{key[1]}"] = {
                     "positives": int(flags.sum()), "base_rate": base_rate, "best_latent": int(ap.argmax()),
                     "best_latent_ap": ap.max().item(), "best_latent_ap_lift": ap.max().item() / base_rate, "best_latent_f1": f1.max().item(),
                     "n_latents_ap_over_2x_base": int((ap > 2 * base_rate).sum()), "best_raw_dimension_ap": raw_ap[key],
+                    "base_rate_unlabelled": base_rate_unlabelled, "best_latent_unlabelled": int(ap_unlabelled.argmax()),
+                    "best_latent_ap_unlabelled": ap_unlabelled.max().item(), "best_latent_ap_unlabelled_lift": ap_unlabelled.max().item() / base_rate_unlabelled,
+                    "best_raw_dimension_ap_unlabelled": raw_ap_unlabelled[key],
                 }
             del matrix
         del model
@@ -393,7 +416,7 @@ def main() -> None:
         print("firing collapse without the largest cluster:", json.dumps(firing_without_giant))
         print(json.dumps(alignment))
         for key, row in ptm.items():
-            print(f"  {key:34s} n={row['positives']:5d} base={row['base_rate']:.3f} latent AP={row['best_latent_ap']:.3f} (lift {row['best_latent_ap_lift']:.1f}x) F1={row['best_latent_f1']:.3f}  raw-dim AP={row['best_raw_dimension_ap']:.3f}", flush=True)
+            print(f"  {key:34s} n={row['positives']:5d} base={row['base_rate']:.3f} latent AP={row['best_latent_ap']:.3f} (lift {row['best_latent_ap_lift']:.1f}x) F1={row['best_latent_f1']:.3f}  raw-dim AP={row['best_raw_dimension_ap']:.3f}  | unlabelled negatives: latent AP={row['best_latent_ap_unlabelled']:.3f} raw-dim AP={row['best_raw_dimension_ap_unlabelled']:.3f}", flush=True)
         args.out.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     # seed stability across runs that differ only by seed, against two random dictionaries (decoders read from the checkpoints)
