@@ -98,3 +98,9 @@ def test_read_secrets_prefers_the_environment_over_the_env_file_and_skips_unknow
 
     assert kaggle_run.read_secrets(env_file) == {"GH_TOKEN": "from_env", "HF_TOKEN": "hf_file"}
     assert kaggle_run.read_secrets(tmp_path / "missing.env") == {"GH_TOKEN": "from_env"}
+
+
+def test_build_metadata_mounts_earlier_runs_as_kernel_sources(kaggle_run):
+    assert kaggle_run.build_metadata("someone", "x-y", "n.ipynb")["kernel_sources"] == []
+    mounted = kaggle_run.build_metadata("someone", "x-y", "n.ipynb", kernel_sources=["ptm-sae-w10240-seed1"])
+    assert mounted["kernel_sources"] == ["someone/ptm-sae-w10240-seed1"]

@@ -62,9 +62,10 @@ def inject_mode(
     return patched
 
 
-def build_metadata(username: str, slug: str, notebook_file: str, gpu: bool = False, secrets_dataset: str | None = None) -> dict:
+def build_metadata(username: str, slug: str, notebook_file: str, gpu: bool = False, secrets_dataset: str | None = None, kernel_sources: list[str] | None = None) -> dict:
     """kernel-metadata.json for a private notebook with internet on (the data steps need it).
-    `secrets_dataset` (a slug under `username`) is attached so the notebook can read its secrets file."""
+    `secrets_dataset` (a slug under `username`) is attached so the notebook can read its secrets file. `kernel_sources` (slugs
+    under `username`) mount earlier runs' outputs under /kaggle/input, e.g. their checkpoints for a probe run."""
     return {
         "id": f"{username}/{slug}",
         "title": slug.replace("-", " "),  # Kaggle derives the slug from the title: they must match
@@ -77,7 +78,7 @@ def build_metadata(username: str, slug: str, notebook_file: str, gpu: bool = Fal
         "enable_internet": "true",
         "dataset_sources": [f"{username}/{secrets_dataset}"] if secrets_dataset else [],
         "competition_sources": [],
-        "kernel_sources": [],
+        "kernel_sources": [f"{username}/{source}" for source in kernel_sources or []],
         "model_sources": [],
     }
 
@@ -111,6 +112,7 @@ def main() -> None:
     push.add_argument("--mode", choices=["smoke", "real"], default="real")
     push.add_argument("--param", action="append", default=[], metavar="NAME=VALUE", help="set another notebook parameter default, e.g. PTM_SAE_QUICK=1 (repeatable)")
     push.add_argument("--gpu", action="store_true", help="GPU accelerator (default: CPU only, saves the weekly GPU quota)")
+    push.add_argument("--kernel-source", action="append", default=[], metavar="SLUG", help="mount the output of an earlier run of yours under /kaggle/input (repeatable)")
     push.add_argument("--no-secrets", action="store_true", help=f"do not attach the {SECRETS_DATASET_SLUG} dataset (the notebook then needs no secrets)")
     secrets_cmd = sub.add_parser("secrets", help=f"publish {SECRETS_DATASET_SLUG}, the private dataset that carries the secrets to pushed notebooks")
     secrets_cmd.add_argument("--env-file", type=Path, default=Path(".env"), help="KEY=VALUE file read after the environment (default: .env)")
@@ -143,7 +145,7 @@ def main() -> None:
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             (folder / args.notebook.name).write_text(json.dumps(notebook, indent=1), encoding="utf-8")
-            metadata = build_metadata(username, args.slug, args.notebook.name, args.gpu, None if args.no_secrets else SECRETS_DATASET_SLUG)
+            metadata = build_metadata(username, args.slug, args.notebook.name, args.gpu, None if args.no_secrets else SECRETS_DATASET_SLUG, args.kernel_source)
             (folder / "kernel-metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
             print(api.kernels_push(str(folder)))
         print(f"pushed {kernel} (mode={args.mode}, gpu={args.gpu}, secrets={'off' if args.no_secrets else SECRETS_DATASET_SLUG}); status: python scripts/kaggle_run.py status --slug {args.slug}")
