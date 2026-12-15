@@ -1,0 +1,38 @@
+# Confirmation at the base width (D25, D28): does the shared-block design behave at 10,240 and 24,000 steps as it did in the 4,096 / 3,000-step
+# screen (sweeps/block_repairs_w4096.yaml)? One run. The screen (journal F35) found no design that beat the plain SAE on PTM signal (0 of 5 strata
+# at 1.2x for every design), so by the rule fixed before it ran ("none passes: report the modular line as negative") nothing was owed a
+# 10,240 run. This one is run anyway, as agreed on 12-14 ("one guaranteed 10,240 run"), to test whether the negative result is only a
+# short-training / small-width artefact: the screen's heads saw each token 2-3 times, here they see it ~19 epochs' worth.
+#
+# Design: the 3,072 + 1,024 split of the screen scaled by 2.5 (a shared block of 7,680 latents + six residue heads of 2,560 in total, head
+# widths in the square-root proportions of the screen). It was chosen by the tie rule (no design had a stratum above the bar, so the highest
+# val EV: 62.58 against 60.95 for the 2,048 + 2,048 split). A token sees the shared block and its own head: about 8,500 of 10,240 latents.
+# Block order: shared, K, S/T, N, Y, R, other. k = 64 over the visible latents, so L0 is 64 by construction.
+#
+# Same settings as the plain runs it is compared with (long_w10240_k64 seed 0: EV 70.1; s1_w10240_k64 seed 1: EV 70.11, mean best-latent
+# AP 0.150): lr 0.0004, 24,000 steps, batch 4,096, the partner's training filter (train_exclusions: [partner_related]). The collapse
+# canaries are not defined for block architectures and are off. The comparison is on the unfiltered discovery_val.
+#
+# Width-law prediction, made before the result (F34, error ~ width^-0.169): the token sees about 8,500 latents, so error is
+# (10,240 / 8,500)^0.169 = 1.03 times the plain model's; from a plain error of 29.9% of the variance that is 30.9%, a val EV of about 69.1.
+#
+# Hypotheses, proposed 12-15 and accepted by the user at launch (the thresholds mirror the screen's):
+#   H-S1  the cost stays small        val EV within 1.5 points of the plain runs' mean (70.1); refuted otherwise
+#   H-S2  heads help PTM signal       in at least 3 of the 5 strata (K, S/T, N, Y, R) the mean best-latent AP is at least 1.2 times the plain run's
+#                                     for that stratum (the larger of the two plain seeds where both are scored); refuted otherwise. The 1.2 bar is
+#                                     above the plain seeds' own per-stratum spread (1-7% at width 4,096), so a pass is not seed noise. Per-type values and the
+#                                     AP against unlabelled-only negatives are reported beside the verdict
+#   H-S3  training adds signal        the trained best latent beats its untrained twin's for more than half of the 16 PTM types, and never-fired is
+#                                     below 5%
+# If H-S2 fails here too, the modular line is reported as negative at matched L0 and width: at the base width and with converged training,
+# a shared block with residue heads does not beat the plain SAE on PTM signal.
+#
+# Kaggle: PTM_SAE_SWEEP_SPEC=sweeps/block_shared_w10240.yaml PTM_SAE_ANALYSIS=1 PTM_SAE_BENCHMARK=0 (see scripts/kaggle_run.py push).
+
+base_config: configs/train_topk_baseline.yaml
+group: block_shared_w10240
+tags: [ablation-phase3, block-topk, base-width]
+max_parallel: 1
+
+runs:
+  - {name: shared_7680_2560, set: {d_hidden: 10240, k: 64, seed: 0, learning_rate: 0.0004, total_steps: 24000, eval_interval_steps: 1000, train_eval_tokens: 100000, train_exclusions: [partner_related], sae_type: block_topk, enable_collapse_check: false, enable_residue_dominance_check: false, block_mode: shared_plus_head, head_residues: [K, ST, N, Y, R, other], block_widths: [7680, 300, 458, 238, 212, 302, 1050]}}
