@@ -39,13 +39,17 @@ L2_GRID = (1e-4, 1e-3, 1e-2, 1e-1)
 
 
 def auroc(scores: torch.Tensor, positive: torch.Tensor) -> float:
-    """Area under the ROC curve of `scores` (n,) as a ranking of the `positive` rows, by the rank-sum formula."""
+    """Area under the ROC curve of `scores` (n,) as a ranking of the `positive` rows, by the rank-sum formula. Tied scores
+    share their average rank (a tie counts one half), which matters for sparse features: most residues score exactly the same."""
     n_positive = int(positive.sum())
     n_negative = len(positive) - n_positive
     if n_positive == 0 or n_negative == 0:
         return float("nan")
+    ordered, order = scores.double().sort()
+    _, group, counts = ordered.unique_consecutive(return_inverse=True, return_counts=True)
+    first = counts.cumsum(0) - counts  # 0-based position of each run of equal scores
     ranks = torch.empty(len(scores), dtype=torch.float64)
-    ranks[scores.argsort()] = torch.arange(1, len(scores) + 1, dtype=torch.float64)
+    ranks[order] = (first + (counts + 1) / 2).double()[group]
     return float((ranks[positive].sum() - n_positive * (n_positive + 1) / 2) / (n_positive * n_negative))
 
 
@@ -60,11 +64,13 @@ def auroc_columns(x: torch.Tensor, positive: torch.Tensor, chunk: int = 128) -> 
 
 
 def average_precision(scores: torch.Tensor, positive: torch.Tensor) -> float:
-    """Average precision: the mean, over the positives, of the precision at their rank when sorted by decreasing score."""
+    """Average precision: the mean, over the positives, of the precision at their rank when sorted by decreasing score. Ties
+    are broken in a fixed random order, not by row order (the rows list positives first)."""
     n_positive = int(positive.sum())
     if n_positive == 0:
         return float("nan")
-    hits = positive[scores.argsort(descending=True)].double()
+    shuffle = torch.randperm(len(scores), generator=torch.Generator().manual_seed(0))
+    hits = positive[shuffle][scores[shuffle].argsort(descending=True, stable=True)].double()
     return float(((hits.cumsum(0) / torch.arange(1, len(hits) + 1, dtype=torch.float64)) * hits).sum() / n_positive)
 
 

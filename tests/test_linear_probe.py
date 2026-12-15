@@ -24,6 +24,18 @@ def test_auroc_is_one_half_and_zero_for_perfect_random_and_inverted_rankings(pro
     assert probe.auroc(torch.tensor([0.9, 0.1, 0.8, 0.2]), positive) == 0.5
 
 
+def test_ties_count_one_half_whatever_the_row_order(probe):
+    # every score tied: chance, even with the positives listed first (as the probe's rows are)
+    positive = torch.tensor([True] * 10 + [False] * 30)
+    assert probe.auroc(torch.zeros(40), positive) == 0.5
+    many = torch.tensor([True] * 1000 + [False] * 3000)
+    assert abs(probe.average_precision(torch.zeros(4000), many) - 0.25) < 0.02  # prevalence, not 1.0 (positives-first row order)
+    # a sparse feature: on for half the positives, off (tied at zero) for everything else
+    scores = torch.zeros(40)
+    scores[:5] = 1.0
+    assert probe.auroc(scores, positive) == pytest.approx((5 * 30 + 5 * 30 * 0.5) / 300)
+
+
 def test_auroc_columns_matches_the_scalar_version(probe):
     torch.manual_seed(0)
     x = torch.randn(200, 5)
