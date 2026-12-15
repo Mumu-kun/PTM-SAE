@@ -14,14 +14,24 @@ For every (stratum, pooled PTM type) with enough validation positives:
 Scores are AUROC and average precision (AP) on ALL validation negatives (natural prevalence), so AP is read against the
 `prevalence` column. Training negatives are capped per stratum. The probe sees every training protein (no exclusion filter).
 
+The readout ladder (journal O25), written to <out>_ladder.parquet, one row per (stratum, PTM type, features, n):
+    features    `raw` (the 1,280 activations), `window`, and for every --sae NAME=DIR the SAE's codes of the same residues
+                (`NAME`, and `NAME__random` for an untrained twin with --sae-twins)
+    n           0: the probe on every feature (rung 5 for an SAE: does the code keep what the raw probe finds);
+                1, 2, 4, ...: a sparse probe on the n features whose standardized mean differs most between positives and
+                unlabelled residues in TRAINING (rung 4: how many latents a PTM needs), refit with the same L2 choice
+SAE codes are kept sparse (the k active latents per residue) and scaled by each latent's training standard deviation without
+centring, so absent latents stay exactly zero.
+
 Needs the flat activation pool and corpus tables on disk (it is a box job; the pool is 15 GB):
 
     uv run python scripts/linear_probe.py --cache-dir cache/activations/esm2_650m_l24_pool --corpus-dir data/processed_v2 \
-        --out runs/linear_probe/probe.parquet
+        --out runs/linear_probe/probe.parquet [--sae plain=<run>/latest --sae-twins]
 """
 
 import argparse
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -36,6 +46,76 @@ AMINO_ACIDS = "ACDEFGHIKLMNPQRSTVWY"
 PAD = len(AMINO_ACIDS)  # symbol for positions beyond either end of the sequence and for non-standard residues
 SYMBOL = {a: i for i, a in enumerate(AMINO_ACIDS)}
 L2_GRID = (1e-4, 1e-3, 1e-2, 1e-1)
+SPARSE_N = (1, 2, 4, 8, 16, 32, 64)
+
+
+@dataclass
+class TopKCodes:
+    """SAE codes kept sparse: the `idx` (n, k) of each row's active latents and their `val` (n, k), out of `width` latents."""
+
+    idx: torch.Tensor
+    val: torch.Tensor
+    width: int
+
+    def __getitem__(self, rows) -> "TopKCodes":
+        return TopKCodes(self.idx[rows], self.val[rows], self.width)
+
+    def __len__(self) -> int:
+        return len(self.idx)
+
+    def to(self, device) -> "TopKCodes":
+        return TopKCodes(self.idx.to(device), self.val.to(device), self.width)
+
+
+def matvec(x, weights: torch.Tensor) -> torch.Tensor:
+    return (x.val * weights[x.idx]).sum(1) if isinstance(x, TopKCodes) else x @ weights
+
+
+def column_moments(x, rows: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """(mean, std) of every feature over the `rows` (bool mask) of `x`, dense or sparse (absent latents count as zeros)."""
+    if not isinstance(x, TopKCodes):
+        return x[rows].mean(0), x[rows].std(0)
+    part = x[rows]
+    total = torch.zeros(x.width, dtype=torch.float64, device=part.val.device).index_add_(0, part.idx.flatten(), part.val.flatten().double())
+    squares = torch.zeros_like(total).index_add_(0, part.idx.flatten(), part.val.flatten().double() ** 2)
+    mean = total / len(part)
+    return mean.float(), (squares / len(part) - mean**2).clamp_min(0).sqrt().float()
+
+
+def standardize(x_train, x_val):
+    """Dense features: centred and scaled by the training moments. Sparse codes: scaled only, so they stay sparse."""
+    mean, std = column_moments(x_train, torch.ones(len(x_train), dtype=torch.bool, device=_device(x_train)))
+    std = std.clamp_min(1e-6)
+    if isinstance(x_train, TopKCodes):
+        return (TopKCodes(x.idx, x.val / std[x.idx], x.width) for x in (x_train, x_val))
+    return (x_train - mean) / std, (x_val - mean) / std
+
+
+def _device(x):
+    return x.val.device if isinstance(x, TopKCodes) else x.device
+
+
+def ranked_features(x_train, y_train: torch.Tensor) -> torch.Tensor:
+    """Features ordered by |mean over positives - mean over negatives| / training std (the sparse-probing filter score)."""
+    y = y_train.to(_device(x_train))
+    mean_pos, _ = column_moments(x_train, y)
+    mean_neg, _ = column_moments(x_train, ~y)
+    _, std = column_moments(x_train, torch.ones_like(y))
+    return ((mean_pos - mean_neg).abs() / std.clamp_min(1e-6)).argsort(descending=True)
+
+
+def dense_columns(x, columns: torch.Tensor) -> torch.Tensor:
+    """The chosen `columns` of `x` as a dense (n, len(columns)) float tensor."""
+    if not isinstance(x, TopKCodes):
+        return x[:, columns].float()
+    slot = torch.full((x.width,), -1, dtype=torch.long, device=x.idx.device)
+    slot[columns] = torch.arange(len(columns), device=x.idx.device)
+    where = slot[x.idx]
+    out = torch.zeros(len(x), len(columns), device=x.val.device)
+    keep = where >= 0
+    rows = torch.arange(len(x), device=x.idx.device).unsqueeze(1).expand_as(where)
+    out.index_put_((rows[keep], where[keep]), x.val[keep].float(), accumulate=True)
+    return out
 
 
 def auroc(scores: torch.Tensor, positive: torch.Tensor) -> float:
@@ -76,14 +156,15 @@ def average_precision(scores: torch.Tensor, positive: torch.Tensor) -> float:
 
 def fit_logistic(x: torch.Tensor, y: torch.Tensor, l2: float, iterations: int = 100) -> tuple[torch.Tensor, torch.Tensor]:
     """Class-balanced L2 logistic regression by L-BFGS on standardized features; returns (weights, bias)."""
-    weights = torch.zeros(x.shape[1], requires_grad=True)
-    bias = torch.zeros(1, requires_grad=True)
+    device = _device(x)
+    weights = torch.zeros(x.width if isinstance(x, TopKCodes) else x.shape[1], device=device, requires_grad=True)
+    bias = torch.zeros(1, device=device, requires_grad=True)
     pos_weight = (len(y) - y.sum()) / y.sum()
     optimizer = torch.optim.LBFGS([weights, bias], lr=1.0, max_iter=iterations, line_search_fn="strong_wolfe")
 
     def closure():
         optimizer.zero_grad()
-        loss = torch.nn.functional.binary_cross_entropy_with_logits(x @ weights + bias, y, pos_weight=pos_weight) + l2 * (weights**2).sum()
+        loss = torch.nn.functional.binary_cross_entropy_with_logits(matvec(x, weights) + bias, y, pos_weight=pos_weight) + l2 * (weights**2).sum()
         loss.backward()
         return loss
 
@@ -91,16 +172,60 @@ def fit_logistic(x: torch.Tensor, y: torch.Tensor, l2: float, iterations: int = 
     return weights.detach(), bias.detach()
 
 
-def score_features(x_train, y_train, held_out, x_val, y_val) -> tuple[float, float, float]:
-    """(val AUROC, val AP, chosen L2) of a probe on `x_*` (float32): L2 picked by AUROC on the `held_out` fifth of the
-    training rows (bool mask, grouped by cluster), then refit on every training row."""
-    mean, std = x_train.mean(0), x_train.std(0).clamp_min(1e-6)
-    x_train, x_val = (x_train - mean) / std, (x_val - mean) / std
-    y = y_train.float()
-    best_l2 = max(L2_GRID, key=lambda l2: auroc(x_train[held_out] @ fit_logistic(x_train[~held_out], y[~held_out], l2)[0], y_train[held_out]))
+def score_features(x_train, y_train, held_out, x_val, y_val, device="cpu") -> tuple[float, float, float]:
+    """(val AUROC, val AP, chosen L2) of a probe on `x_*` (float32 tensors or TopKCodes): L2 picked by AUROC on the `held_out`
+    fifth of the training rows (bool mask, grouped by cluster), then refit on every training row. Fitting runs on `device`."""
+    x_train, x_val = (x.to(device) for x in (x_train, x_val))
+    x_train, x_val = standardize(x_train, x_val)
+    y, held = y_train.float().to(device), held_out.to(device)
+    best_l2 = max(L2_GRID, key=lambda l2: auroc(matvec(x_train[held], fit_logistic(x_train[~held], y[~held], l2)[0]).cpu(), y_train[held_out]))
     weights, _ = fit_logistic(x_train, y, best_l2)
-    scores = x_val @ weights
+    scores = matvec(x_val, weights).cpu()
     return auroc(scores, y_val), average_precision(scores, y_val), best_l2
+
+
+def sparse_probe(x_train, y_train, held_out, x_val, y_val, ns, device="cpu") -> dict[int, tuple[float, float, float]]:
+    """`score_features` on the top n features of `ranked_features`, for every n in `ns` (capped at the feature count)."""
+    x_train, x_val = x_train.to(device), x_val.to(device)
+    order = ranked_features(x_train, y_train)
+    return {n: score_features(dense_columns(x_train, order[:n]), y_train, held_out, dense_columns(x_val, order[:n]), y_val, device) for n in ns if n <= len(order)}
+
+
+@torch.no_grad()
+def encode_sae(model, activations: torch.Tensor, residue_codes: torch.Tensor, device, chunk: int = 8192) -> TopKCodes:
+    """The SAE's active latents for every row of `activations` (n, 1280), kept as the k largest per row."""
+    from analyze_checkpoints import forward
+
+    idx, val = [], []
+    for start in range(0, len(activations), chunk):
+        latents = forward(model, activations[start : start + chunk].float().to(device), residue_codes[start : start + chunk].to(device)).latents
+        top = latents.topk(model.k, dim=-1)
+        idx.append(top.indices.cpu())
+        val.append(top.values.cpu())
+    return TopKCodes(torch.cat(idx), torch.cat(val), latents.shape[1])
+
+
+def load_saes(specs: list[str], twins: bool, bias_sample: torch.Tensor, bias_codes: torch.Tensor, device) -> dict:
+    """NAME=DIR checkpoints (folders holding config.json and model.safetensors), plus NAME__random untrained twins whose
+    b_dec is set from `bias_sample` as training does."""
+    from analyze_checkpoints import MODEL_BY_TYPE
+
+    from ptm_sae.models import BlockTopKSAEModel, StratifiedTopKSAEModel
+
+    models = {}
+    for spec in specs:
+        name, _, folder = spec.partition("=")
+        model_class = MODEL_BY_TYPE[json.loads((Path(folder) / "config.json").read_text(encoding="utf-8"))["model_type"]]
+        models[name] = model_class.from_pretrained(folder).to(device).eval()
+        if not twins:
+            continue
+        twin = model_class(model_class.config_class.from_pretrained(folder))
+        if issubclass(model_class, StratifiedTopKSAEModel | BlockTopKSAEModel):
+            twin.initialize_bias_from_data(bias_sample.float(), bias_codes)
+        else:
+            twin.initialize_bias_from_data(bias_sample.float())
+        models[f"{name}__random"] = twin.to(device).eval()
+    return models
 
 
 def window_features(sequences: dict[str, str], proteins: pd.Series, positions: pd.Series, half_window: int) -> torch.Tensor:
@@ -143,7 +268,12 @@ def main() -> None:
     parser.add_argument("--max-train-negatives", type=int, default=250_000, help="unlabelled training residues kept per stratum")
     parser.add_argument("--strata", default=",".join(STRATA), help="comma-separated subset of K,ST,N,Y,R")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--sae", action="append", default=[], metavar="NAME=DIR", help="also probe this SAE's codes (repeatable); DIR holds config.json and model.safetensors")
+    parser.add_argument("--sae-twins", action="store_true", help="also probe an untrained twin of every --sae (NAME__random)")
+    parser.add_argument("--sparse-n", default=",".join(map(str, SPARSE_N)), help="feature counts of the sparse probe (comma-separated; empty: none)")
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
+    sparse_n = [int(n) for n in args.sparse_n.split(",") if n]
     torch.manual_seed(args.seed)
     rng = np.random.default_rng(args.seed)
 
@@ -157,7 +287,22 @@ def main() -> None:
     labels = labels[(labels.position >= 1) & (labels.position <= labels.uniprot_id.map(lambda p: len(sequences[p])))]
     labelled = set(zip(labels.uniprot_id, labels.position, strict=True))
 
-    results = []
+    from ptm_sae.training.residue_dominance import _AA_TO_INDEX, _UNKNOWN_INDEX
+
+    def residue_codes(proteins: pd.Series, positions: pd.Series) -> torch.Tensor:
+        return torch.tensor([_AA_TO_INDEX.get(sequences[p][q - 1], _UNKNOWN_INDEX) for p, q in zip(proteins, positions, strict=True)])
+
+    models = {}
+    if args.sae:
+        # Untrained twins take b_dec from residues of every kind, like training's data sample (the stratum rows alone would bias it).
+        train_ids = sorted(p for p in sequences if partition_of[p] == "discovery_train")
+        picks = [(p, int(q)) for p in rng.choice(train_ids, min(2000, len(train_ids)), replace=False) for q in rng.integers(1, len(sequences[p]) + 1, 10)]
+        sample = pd.DataFrame(picks, columns=["uniprot_id", "position"])
+        requests = {p: np.stack([group.index.to_numpy(), group.position.to_numpy()], axis=1) for p, group in sample.groupby("uniprot_id")}
+        models = load_saes(args.sae, args.sae_twins, gather_activations(args.cache_dir, requests, len(sample)), residue_codes(sample.uniprot_id, sample.position), args.device)
+        print(f"SAEs: {', '.join(f'{n} (width {m.W_dec.shape[0]}, k {m.k})' for n, m in models.items())}", flush=True)
+
+    results, ladder = [], []
     for stratum in args.strata.split(","):
         residues = CFG.stratum_residues[stratum]
         sites = labels[labels.stratum == stratum]
@@ -184,6 +329,7 @@ def main() -> None:
         requests = {p: np.stack([group.index.to_numpy(), group.position.to_numpy()], axis=1) for p, group in rows.groupby("uniprot_id")}
         activations = gather_activations(args.cache_dir, requests, len(rows))
         windows = window_features(sequences, rows.uniprot_id, rows.position, args.half_window)
+        codes_by_sae = {name: encode_sae(model, activations, residue_codes(rows.uniprot_id, rows.position), args.device) for name, model in models.items()}
         is_train = (rows.partition == "discovery_train").to_numpy()
         held_out_cluster = (rows.uniprot_id.map(cluster_of).to_numpy() % 5) == 0
 
@@ -198,8 +344,17 @@ def main() -> None:
             held_out = torch.from_numpy(held_out_cluster[train])
             x_train, x_val = activations[torch.from_numpy(train)].float(), activations[torch.from_numpy(val)].float()
 
-            probe_auroc, probe_ap, probe_l2 = score_features(x_train, y_train, held_out, x_val, y_val)
-            window_auroc, window_ap, window_l2 = score_features(windows[torch.from_numpy(train)], y_train, held_out, windows[torch.from_numpy(val)], y_val)
+            probe_auroc, probe_ap, probe_l2 = score_features(x_train, y_train, held_out, x_val, y_val, args.device)
+            window_auroc, window_ap, window_l2 = score_features(windows[torch.from_numpy(train)], y_train, held_out, windows[torch.from_numpy(val)], y_val, args.device)
+            rung = {"stratum": stratum, "ptm_type": ptm_type, "prevalence": n_val_positive / len(y_val)}
+            ladder += [{**rung, "features": "raw", "n": 0, "auroc": probe_auroc, "ap": probe_ap, "l2": probe_l2},
+                       {**rung, "features": "window", "n": 0, "auroc": window_auroc, "ap": window_ap, "l2": window_l2}]  # fmt: skip
+            feature_sets = {"raw": (x_train, x_val)} | {name: (c[torch.from_numpy(train)], c[torch.from_numpy(val)]) for name, c in codes_by_sae.items()}
+            for features, (f_train, f_val) in feature_sets.items():
+                scored = {} if features == "raw" else {0: score_features(f_train, y_train, held_out, f_val, y_val, args.device)}
+                scored |= sparse_probe(f_train, y_train, held_out, f_val, y_val, sparse_n, args.device)
+                ladder += [{**rung, "features": features, "n": n, "auroc": a, "ap": p, "l2": l2} for n, (a, p, l2) in scored.items()]
+                print(f"    {features:>24s}  " + "  ".join(f"n={n or 'all'} {a:.3f}/{p:.3f}" for n, (a, p, _) in sorted(scored.items())), flush=True)
             column_auroc = auroc_columns(x_train, y_train)
             best_dim = int((column_auroc - 0.5).abs().argmax())
             sign = 1.0 if column_auroc[best_dim] >= 0.5 else -1.0
@@ -226,11 +381,13 @@ def main() -> None:
                 f"best-dim {record['auroc_best_dim']:.3f}  AP probe {probe_ap:.3f} window {window_ap:.3f} (prevalence {record['prevalence']:.3f})",
                 flush=True,
             )
-        del activations, windows
+        del activations, windows, codes_by_sae
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(results).to_parquet(args.out, index=False)
-    print(f"wrote {args.out}")
+    ladder_out = args.out.with_name(f"{args.out.stem}_ladder.parquet")
+    pd.DataFrame(ladder).to_parquet(ladder_out, index=False)
+    print(f"wrote {args.out} and {ladder_out} (AUROC/AP per rung)")
 
 
 if __name__ == "__main__":
