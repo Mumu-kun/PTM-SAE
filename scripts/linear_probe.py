@@ -20,6 +20,8 @@ The readout ladder (journal O25), written to <out>_ladder.parquet, one row per (
     n           0: the probe on every feature (rung 5 for an SAE: does the code keep what the raw probe finds);
                 1, 2, 4, ...: a sparse probe on the n features whose standardized mean differs most between positives and
                 unlabelled residues in TRAINING (rung 4: how many latents a PTM needs), refit with the same L2 choice
+With --mlp, rung 7 is added (`raw_mlp`): a one-hidden-layer network on the same raw activations, to test whether the linear probe is
+really the ceiling. Epochs are chosen on the same held-out fifth of training clusters, then it is refit on all training rows.
 SAE codes are kept sparse (the k active latents per residue) and scaled by each latent's training standard deviation without
 centring, so absent latents stay exactly zero.
 
@@ -228,6 +230,41 @@ def load_saes(specs: list[str], twins: bool, bias_sample: torch.Tensor, bias_cod
     return models
 
 
+def fit_mlp(x_train: torch.Tensor, y_train: torch.Tensor, held_out: torch.Tensor, x_val: torch.Tensor, y_val: torch.Tensor, device="cpu", hidden: int = 256, max_epochs: int = 30, batch: int = 4096) -> tuple[float, float, int]:
+    """(val AUROC, val AP, chosen epochs) of a one-hidden-layer ReLU network (class-balanced loss, AdamW) on standardized
+    features. The number of epochs is the one with the best AUROC on the `held_out` fifth of training rows when trained on the
+    rest; the network is then refit on every training row for that many epochs."""
+    x_train, x_val = standardize(x_train.to(device), x_val.to(device))
+    y, held = y_train.float().to(device), held_out.to(device)
+    pos_weight = (len(y) - y.sum()) / y.sum()
+
+    def train(rows: torch.Tensor, epochs: int, watch: torch.Tensor | None = None):
+        torch.manual_seed(0)
+        net = torch.nn.Sequential(torch.nn.Linear(x_train.shape[1], hidden), torch.nn.ReLU(), torch.nn.Linear(hidden, 1)).to(device)
+        optimizer = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-2)
+        curve = []
+        for _ in range(epochs):
+            net.train()
+            for chunk in rows[torch.randperm(len(rows), device=device)].split(batch):
+                optimizer.zero_grad()
+                loss = torch.nn.functional.binary_cross_entropy_with_logits(net(x_train[chunk]).squeeze(1), y[chunk], pos_weight=pos_weight)
+                loss.backward()
+                optimizer.step()
+            if watch is not None:
+                net.eval()
+                with torch.no_grad():
+                    curve.append(auroc(net(x_train[watch]).squeeze(1).cpu(), y_train[held_out]))
+        return net, curve
+
+    _, curve = train((~held).nonzero().squeeze(1), max_epochs, held.nonzero().squeeze(1))
+    epochs = 1 + max(range(len(curve)), key=curve.__getitem__)
+    net, _ = train(torch.arange(len(y), device=device), epochs)
+    net.eval()
+    with torch.no_grad():
+        scores = net(x_val).squeeze(1).cpu()
+    return auroc(scores, y_val), average_precision(scores, y_val), epochs
+
+
 def window_features(sequences: dict[str, str], proteins: pd.Series, positions: pd.Series, half_window: int) -> torch.Tensor:
     """One-hot (n, (2W+1) * 21) of the amino acids at positions - W .. + W (1-based positions)."""
     symbols = np.full((len(proteins), 2 * half_window + 1), PAD, dtype=np.int64)
@@ -271,6 +308,8 @@ def main() -> None:
     parser.add_argument("--sae", action="append", default=[], metavar="NAME=DIR", help="also probe this SAE's codes (repeatable); DIR holds config.json and model.safetensors")
     parser.add_argument("--sae-twins", action="store_true", help="also probe an untrained twin of every --sae (NAME__random)")
     parser.add_argument("--sparse-n", default=",".join(map(str, SPARSE_N)), help="feature counts of the sparse probe (comma-separated; empty: none)")
+    parser.add_argument("--mlp", action="store_true", help="also fit the one-hidden-layer network on the raw activations (rung 7)")
+    parser.add_argument("--mlp-hidden", type=int, default=256)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
     sparse_n = [int(n) for n in args.sparse_n.split(",") if n]
@@ -349,6 +388,10 @@ def main() -> None:
             rung = {"stratum": stratum, "ptm_type": ptm_type, "prevalence": n_val_positive / len(y_val)}
             ladder += [{**rung, "features": "raw", "n": 0, "auroc": probe_auroc, "ap": probe_ap, "l2": probe_l2},
                        {**rung, "features": "window", "n": 0, "auroc": window_auroc, "ap": window_ap, "l2": window_l2}]  # fmt: skip
+            if args.mlp:
+                mlp_auroc, mlp_ap, mlp_epochs = fit_mlp(x_train, y_train, held_out, x_val, y_val, args.device, args.mlp_hidden)
+                ladder.append({**rung, "features": "raw_mlp", "n": 0, "auroc": mlp_auroc, "ap": mlp_ap, "l2": float("nan")})
+                print(f"    {'raw_mlp':>24s}  n=all {mlp_auroc:.3f}/{mlp_ap:.3f} ({mlp_epochs} epochs)", flush=True)
             feature_sets = {"raw": (x_train, x_val)} | {name: (c[torch.from_numpy(train)], c[torch.from_numpy(val)]) for name, c in codes_by_sae.items()}
             for features, (f_train, f_val) in feature_sets.items():
                 scored = {} if features == "raw" else {0: score_features(f_train, y_train, held_out, f_val, y_val, args.device)}

@@ -135,3 +135,15 @@ def test_encode_sae_keeps_each_rows_active_latents_and_twins_are_untrained(probe
         latents = model(x).latents
     assert torch.allclose(probe.dense_columns(codes, torch.arange(16)), latents, atol=1e-6)
     assert not torch.allclose(models["plain__random"].W_enc, model.W_enc)
+
+
+def test_mlp_reads_an_interaction_that_no_linear_probe_can(probe):
+    torch.manual_seed(3)
+    x = torch.randn(4000, 6)
+    y = (x[:, 0] * x[:, 1]) > 0.3  # positive only when two dimensions agree: invisible to a linear readout
+    held_out = torch.arange(3000) % 5 == 0
+    linear = probe.score_features(x[:3000], y[:3000], held_out, x[3000:], y[3000:])
+    mlp = probe.fit_mlp(x[:3000], y[:3000], held_out, x[3000:], y[3000:], hidden=32, max_epochs=20, batch=512)
+    assert abs(linear[0] - 0.5) < 0.1
+    assert mlp[0] > 0.85
+    assert 1 <= mlp[2] <= 20
